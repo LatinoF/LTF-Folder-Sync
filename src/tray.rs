@@ -1,0 +1,174 @@
+//! Notification area icon: a click opens the window, a right click shows the
+//! menu. Everything here runs on the thread of the background window.
+
+use std::cell::Cell;
+use windows_sys::Win32::{
+    Foundation::{HWND, LPARAM, POINT},
+    System::LibraryLoader::GetModuleHandleW,
+    UI::{
+        HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
+        Shell::{
+            NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+            NOTIFYICONDATAW, Shell_NotifyIconW,
+        },
+        WindowsAndMessaging::*,
+    },
+};
+
+/// What the user did in the notification area.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    Open,
+    SyncAll,
+    Pause,
+    Exit,
+}
+
+thread_local! {
+    /// The icon on screen, 0 without one.
+    static SHOWN: Cell<isize> = const { Cell::new(0) };
+}
+
+/// Sent by the icon to its window.
+pub const MESSAGE: u32 = WM_APP + 0x391;
+const OPEN_COMMAND: usize = 1;
+const EXIT_COMMAND: usize = 2;
+const SYNC_COMMAND: usize = 3;
+const PAUSE_COMMAND: usize = 4;
+
+fn icon_data(hwnd: HWND, icon: isize) -> NOTIFYICONDATAW {
+    let mut data: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
+    data.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
+    data.hWnd = hwnd;
+    data.uID = 1;
+    data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
+    data.uCallbackMessage = MESSAGE;
+    data.hIcon = icon as _;
+    // One less than the room, so the text always ends.
+    let room = data.szTip.len() - 1;
+    for (target, source) in data.szTip[..room]
+        .iter_mut()
+        .zip(crate::ui::APP_NAME.encode_utf16())
+    {
+        *target = source;
+    }
+    data
+}
+
+/// Shows the icon. False when the taskbar did not take it; try again later.
+pub fn show(hwnd: HWND) -> bool {
+    if SHOWN.get() != 0 {
+        return true;
+    }
+    unsafe {
+        // The app's icon, resource 1 of the exe, in the size of the taskbar.
+        let size = GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForWindow(hwnd).max(96));
+        let icon = LoadImageW(
+            GetModuleHandleW(std::ptr::null()),
+            1 as _,
+            IMAGE_ICON,
+            size,
+            size,
+            LR_DEFAULTCOLOR,
+        );
+        if icon.is_null() {
+            return false;
+        }
+        let data = icon_data(hwnd, icon as isize);
+        // A busy taskbar may take it and still report a failure.
+        let taken = Shell_NotifyIconW(NIM_ADD, &data) != 0
+            || Shell_NotifyIconW(NIM_MODIFY, &data) != 0
+            || crate::settings::is_hidden_test();
+        if taken {
+            SHOWN.set(icon as isize);
+        } else {
+            DestroyIcon(icon);
+        }
+        taken
+    }
+}
+
+/// Removes the icon, before the app ends.
+pub fn remove(hwnd: HWND) {
+    let icon = SHOWN.replace(0);
+    if icon != 0 {
+        unsafe {
+            Shell_NotifyIconW(NIM_DELETE, &icon_data(hwnd, icon));
+            DestroyIcon(icon as _);
+        }
+    }
+}
+
+/// Message sent when the taskbar was created again.
+pub fn taskbar_created() -> u32 {
+    static MESSAGE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *MESSAGE.get_or_init(|| {
+        let name: Vec<u16> = "TaskbarCreated\0".encode_utf16().collect();
+        unsafe { RegisterWindowMessageW(name.as_ptr()) }
+    })
+}
+
+/// Puts the icon on a new taskbar.
+pub fn restore(hwnd: HWND) {
+    if SHOWN.get() != 0 {
+        unsafe { Shell_NotifyIconW(NIM_ADD, &icon_data(hwnd, SHOWN.get())) };
+    }
+}
+
+/// What a `MESSAGE` asks for. Shows the menu after a right click.
+pub fn clicked(hwnd: HWND, lparam: LPARAM, paused: bool) -> Option<Event> {
+    match lparam as u32 {
+        WM_LBUTTONUP => Some(Event::Open),
+        WM_RBUTTONUP => menu(hwnd, paused),
+        _ => None,
+    }
+}
+
+fn menu(hwnd: HWND, paused: bool) -> Option<Event> {
+    let choice = unsafe {
+        let menu = CreatePopupMenu();
+        if menu.is_null() {
+            return None;
+        }
+        let add = |flags, command, text: &str| {
+            let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
+            AppendMenuW(menu, flags, command, text.as_ptr());
+        };
+        add(
+            MF_STRING,
+            OPEN_COMMAND,
+            &format!("Open {}", crate::ui::APP_NAME),
+        );
+        add(MF_SEPARATOR, 0, "");
+        add(MF_STRING, SYNC_COMMAND, "Sync all");
+        add(
+            MF_STRING,
+            PAUSE_COMMAND,
+            if paused { "Resume" } else { "Pause" },
+        );
+        add(MF_SEPARATOR, 0, "");
+        add(MF_STRING, EXIT_COMMAND, "Exit");
+        let mut point = POINT { x: 0, y: 0 };
+        GetCursorPos(&mut point);
+        // Without this the menu stays open after a click elsewhere.
+        SetForegroundWindow(hwnd);
+        let choice = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD,
+            point.x,
+            point.y,
+            0,
+            hwnd,
+            std::ptr::null(),
+        );
+        DestroyMenu(menu);
+        choice
+    };
+    match choice as usize {
+        OPEN_COMMAND => Some(Event::Open),
+        SYNC_COMMAND => Some(Event::SyncAll),
+        PAUSE_COMMAND => Some(Event::Pause),
+        EXIT_COMMAND => Some(Event::Exit),
+        _ => None,
+    }
+}

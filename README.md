@@ -1,0 +1,68 @@
+<div align="center">
+
+<img src="docs/images/logo.png" width="96" alt="LTF Folder Sync logo">
+
+# LTF Folder Sync
+
+**Keeps folders in sync between this PC, network shares, Nextcloud, WebDAV, OneDrive for Business, and MEGA.**
+
+[![Release](https://img.shields.io/github/v/release/LatinoF/LTF-Folder-Sync?style=flat-square)](https://github.com/LatinoF/LTF-Folder-Sync/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
+![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=flat-square&logo=windows)
+![Rust](https://img.shields.io/badge/Rust-WinUI%203-B7410E?style=flat-square&logo=rust)
+![AI-assisted](https://img.shields.io/badge/AI-assisted-8A2BE2?style=flat-square)
+
+</div>
+
+> [!NOTE]
+> **AI-assisted project.** The code was written largely with AI tools, under the author's direction.
+
+![Folders](docs/images/folders.png)
+
+## Features
+
+- **Three kinds of sync**: two-way, mirror (the second folder becomes an exact copy), and backup (copies, never deletes).
+- **Many places**: folders on this PC, network drives, shared folders (`\\server\share`, with a user name if needed), Nextcloud, any WebDAV server, OneDrive for work or school, and MEGA.
+- **When you want**: on every change, every few minutes to once a day, or only by hand. It goes on in the tray when the window is closed.
+- **Nothing lost by mistake**: a change wins over a deletion, a file changed on both sides is kept twice, a folder that is not there is never taken as "everything was deleted", and unusually many deletions wait for you to agree. Files deleted or replaced on this PC or on a share are kept for 30 days.
+- **Activity**: what was copied, deleted, or could not be synced, with a separate list of problems.
+- **Leave out** files and folders by name or pattern, such as `*.tmp; cache`.
+- **Safe sign-in**: Nextcloud and OneDrive sign in in your browser; passwords and tokens are kept encrypted for your Windows user only.
+- **Fluent design**: light and dark themes, accent colors, icon libraries, and fonts. **Updates** from GitHub releases.
+
+![Edit a sync](docs/images/editor.png)
+
+![Activity](docs/images/activity.png)
+
+## Accounts
+
+- **OneDrive** needs an app of your own in [Microsoft Entra](https://entra.microsoft.com): register an application, add the platform *Mobile and desktop applications* with the redirect address `http://localhost`, allow public client flows, and give it the delegated Microsoft Graph permissions `Files.ReadWrite`, `User.Read`, and `offline_access`. Enter its client ID, and your tenant (or leave `organizations`). Personal OneDrive accounts are not supported.
+- **Nextcloud** creates an app password when you sign in in the browser. It can be revoked in Nextcloud under *Security*.
+- **MEGA** keeps a session, not your password. The first sign-in can take a minute, as MEGA asks for a small proof of work.
+
+## Limits
+
+- It syncs files and folders, not permissions or attributes.
+- Servers do not tell about changes: they are checked at the chosen interval, and every 10 minutes for "On every change".
+- Files open in another program are tried again at the next sync.
+
+This project is not affiliated with Microsoft, Nextcloud, or MEGA.
+
+## Install
+
+1. Download `LTF-Folder-Sync.exe` from the [latest release](https://github.com/LatinoF/LTF-Folder-Sync/releases/latest). It is a single file, with nothing to install.
+2. It needs the [Windows App Runtime](https://learn.microsoft.com/windows/apps/windows-app-sdk/downloads) and the [Visual C++ Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist).
+
+New versions can be installed from **Settings > General**, or automatically.
+
+## Build
+
+```powershell
+cargo build --release --target x86_64-pc-windows-msvc
+```
+
+This needs Rust with the `x86_64-pc-windows-msvc` target, Visual C++ Build Tools, and the Windows SDK. `uv run tests/servers.py cargo test server -- --ignored` tests the WebDAV, Nextcloud, OneDrive, and MEGA code against local stand-ins.
+
+## License
+
+[MIT](LICENSE). Bundled fonts and icons keep their own licenses, listed in [`assets/licenses`](assets/licenses). The vendored `windows-reactor` crate is under MIT or Apache 2.0, and the vendored `mega` crate is under MIT or Apache 2.0, with the changes listed in [`vendor/mega/LTF-CHANGES.md`](vendor/mega/LTF-CHANGES.md).

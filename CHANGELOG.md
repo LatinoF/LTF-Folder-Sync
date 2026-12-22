@@ -1,3 +1,7 @@
+## v1.0.4 - 2026-12-22
+- **Type:** patch
+- **Description:** Sync cards start with their kind and schedule, have the on/off switch on the left and show each place's logo; the OneDrive logo draws correctly; the tray arrows are thicker.
+
 ## v1.0.3 - 2026-12-22
 - **Type:** patch
 - **Description:** OneDrive signs in with one click for personal, work, and school accounts; service logos are monochrome; the tray icon is the sync arrows, still when idle and turning during a sync.

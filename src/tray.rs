@@ -26,15 +26,20 @@ pub enum Event {
 }
 
 thread_local! {
-    /// The icon on screen, 0 without one.
+    /// The frame on screen, 0 without an icon. Owned by `FRAMES`.
     static SHOWN: Cell<isize> = const { Cell::new(0) };
-    /// The frames of the turning icon, loaded the first time.
+    /// Which frame is on screen.
+    static FRAME: Cell<usize> = const { Cell::new(0) };
+    /// The frames of the sync arrows for the taskbar's theme.
     static FRAMES: std::cell::RefCell<Vec<isize>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Frames of the icon shown while a sync runs, see build.rs.
+/// Frames of the turning arrows, see build.rs and assets/tray/frames.py.
 pub const FRAME_COUNT: usize = 8;
-const FIRST_FRAME: usize = 101;
+/// Resource ids of the first frame: white arrows for a dark taskbar, black
+/// ones for a light taskbar.
+const DARK: usize = 101;
+const LIGHT: usize = 111;
 
 fn load_icon(hwnd: HWND, id: usize) -> isize {
     unsafe {
@@ -51,28 +56,58 @@ fn load_icon(hwnd: HWND, id: usize) -> isize {
     }
 }
 
-/// Shows a frame of the turning icon, or the app's icon again without one.
-pub fn spin(hwnd: HWND, frame: Option<usize>) {
-    let icon = SHOWN.get();
+/// Whether the taskbar is light.
+fn light_taskbar() -> bool {
+    winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+        .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+        .and_then(|key| key.get_value::<u32, _>("SystemUsesLightTheme"))
+        .is_ok_and(|light| light == 1)
+}
+
+fn drop_frames() {
+    FRAMES.with_borrow_mut(|frames| {
+        for frame in frames.drain(..).filter(|frame| *frame != 0) {
+            unsafe { DestroyIcon(frame as _) };
+        }
+    });
+}
+
+/// The frame, loading the frames for the taskbar's theme the first time.
+fn frame_icon(hwnd: HWND, frame: usize) -> isize {
+    FRAMES.with_borrow_mut(|frames| {
+        if frames.is_empty() {
+            let first = if light_taskbar() { LIGHT } else { DARK };
+            frames.extend((0..FRAME_COUNT).map(|index| load_icon(hwnd, first + index)));
+        }
+        frames.get(frame % FRAME_COUNT).copied().unwrap_or(0)
+    })
+}
+
+fn put(hwnd: HWND, frame: usize) {
+    let icon = frame_icon(hwnd, frame);
     if icon == 0 {
         return;
     }
-    let shown = match frame {
-        Some(frame) => FRAMES.with_borrow_mut(|frames| {
-            if frames.is_empty() {
-                frames.extend((0..FRAME_COUNT).map(|index| load_icon(hwnd, FIRST_FRAME + index)));
-            }
-            frames
-                .get(frame % FRAME_COUNT)
-                .copied()
-                .filter(|frame| *frame != 0)
-                .unwrap_or(icon)
-        }),
-        None => icon,
-    };
-    let mut data = icon_data(hwnd, shown);
+    FRAME.set(frame % FRAME_COUNT);
+    SHOWN.set(icon);
+    let mut data = icon_data(hwnd, icon);
     data.uFlags = NIF_ICON;
     unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
+}
+
+/// Turns the arrows to a frame, or back to still without one.
+pub fn spin(hwnd: HWND, frame: Option<usize>) {
+    if SHOWN.get() != 0 {
+        put(hwnd, frame.unwrap_or(0));
+    }
+}
+
+/// The taskbar may have changed between light and dark.
+pub fn theme_changed(hwnd: HWND) {
+    if SHOWN.get() != 0 {
+        drop_frames();
+        put(hwnd, FRAME.get());
+    }
 }
 
 /// Sent by the icon to its window.
@@ -106,29 +141,19 @@ pub fn show(hwnd: HWND) -> bool {
     if SHOWN.get() != 0 {
         return true;
     }
+    let icon = frame_icon(hwnd, 0);
+    if icon == 0 {
+        return false;
+    }
     unsafe {
-        // The app's icon, resource 1 of the exe, in the size of the taskbar.
-        let size = GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForWindow(hwnd).max(96));
-        let icon = LoadImageW(
-            GetModuleHandleW(std::ptr::null()),
-            1 as _,
-            IMAGE_ICON,
-            size,
-            size,
-            LR_DEFAULTCOLOR,
-        );
-        if icon.is_null() {
-            return false;
-        }
-        let data = icon_data(hwnd, icon as isize);
+        let data = icon_data(hwnd, icon);
         // A busy taskbar may take it and still report a failure.
         let taken = Shell_NotifyIconW(NIM_ADD, &data) != 0
             || Shell_NotifyIconW(NIM_MODIFY, &data) != 0
             || crate::settings::is_hidden_test();
         if taken {
-            SHOWN.set(icon as isize);
-        } else {
-            DestroyIcon(icon);
+            SHOWN.set(icon);
+            FRAME.set(0);
         }
         taken
     }
@@ -136,18 +161,11 @@ pub fn show(hwnd: HWND) -> bool {
 
 /// Removes the icon, before the app ends.
 pub fn remove(hwnd: HWND) {
-    FRAMES.with_borrow_mut(|frames| {
-        for frame in frames.drain(..).filter(|frame| *frame != 0) {
-            unsafe { DestroyIcon(frame as _) };
-        }
-    });
     let icon = SHOWN.replace(0);
     if icon != 0 {
-        unsafe {
-            Shell_NotifyIconW(NIM_DELETE, &icon_data(hwnd, icon));
-            DestroyIcon(icon as _);
-        }
+        unsafe { Shell_NotifyIconW(NIM_DELETE, &icon_data(hwnd, icon)) };
     }
+    drop_frames();
 }
 
 /// Shows a notification from the icon; a click on it opens the window.
@@ -248,8 +266,10 @@ fn menu(hwnd: HWND, paused: bool) -> Option<Event> {
 mod tests {
     #[test]
     fn every_frame_of_the_turning_icon_is_built_in() {
-        for frame in 0..super::FRAME_COUNT {
-            assert_ne!(super::load_icon(std::ptr::null_mut(), super::FIRST_FRAME + frame), 0);
+        for first in [super::DARK, super::LIGHT] {
+            for frame in 0..super::FRAME_COUNT {
+                assert_ne!(super::load_icon(std::ptr::null_mut(), first + frame), 0);
+            }
         }
     }
 }

@@ -4,7 +4,7 @@
 
 # LTF Folder Sync
 
-**Keeps folders in sync between this PC, network shares, Nextcloud, WebDAV, OneDrive for Business, and MEGA.**
+**Keeps folders in sync between this PC, network shares, Nextcloud, WebDAV, OneDrive, and MEGA.**
 
 [![Release](https://img.shields.io/github/v/release/LatinoF/LTF-Folder-Sync?style=flat-square)](https://github.com/LatinoF/LTF-Folder-Sync/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
@@ -22,9 +22,9 @@
 ## Features
 
 - **Three kinds of sync**: two-way, mirror (the second folder becomes an exact copy), and backup (copies, never deletes).
-- **Many places**: folders on this PC, network drives, shared folders on a NAS or another PC, Nextcloud, any WebDAV server, OneDrive for work or school, and MEGA.
+- **Many places**: folders on this PC, network drives, shared folders on a NAS or another PC, Nextcloud, any WebDAV server, OneDrive (personal, work, or school), and MEGA.
 - **Easy accounts**: pick a service, sign in, and add a sync right away. It lists the shares of a server, and spots a Nextcloud server entered as WebDAV.
-- **When you want**: on every change, every few minutes to once a day, or only by hand. Each sync can be turned off with its switch. It goes on in the tray, whose icon turns while a sync runs.
+- **When you want**: on every change, every few minutes to once a day, or only by hand. Each sync can be turned off with its switch. It goes on in the tray, where the sync arrows turn while a sync runs.
 - **Nothing lost by mistake**: a change wins over a deletion, a file changed on both sides is kept twice, a folder that is not there is never taken as "everything was deleted", and unusually many deletions wait for you to agree. Files deleted or replaced on this PC or on a share are kept for 30 days.
 - **Activity**: what was copied, deleted, or could not be synced, with a separate list of problems, and a notification when a sync fails or waits for you.
 - **Tunable**: files and syncs at once, how long to wait after a change, and how often servers are checked.
@@ -40,7 +40,7 @@
 
 ## Accounts
 
-- **OneDrive** needs an app of your own in [Microsoft Entra](https://entra.microsoft.com): register an application, add the platform *Mobile and desktop applications* with the redirect address `http://localhost`, allow public client flows, and give it the delegated Microsoft Graph permissions `Files.ReadWrite`, `User.Read`, and `offline_access`. Enter its client ID, and your tenant (or leave `organizations`). Personal OneDrive accounts are not supported.
+- **OneDrive**: click *Sign in with Microsoft* and approve in your browser; personal, work, and school accounts work. Some companies only allow apps from a verified publisher, so a work account may need its admin's approval. Under *Use my own app registration* you can sign in through an app of your own in [Microsoft Entra](https://entra.microsoft.com) instead: platform *Mobile and desktop applications* with the redirect address `http://localhost`, and the delegated Microsoft Graph permissions `Files.ReadWrite`, `User.Read`, and `offline_access`.
 - **Nextcloud** creates an app password when you sign in in the browser. It can be revoked in Nextcloud under *Security*.
 - **MEGA** keeps a session, not your password. The first sign-in can take a minute, as MEGA asks for a small proof of work.
 

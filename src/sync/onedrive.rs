@@ -1,4 +1,4 @@
-//! OneDrive for Business through Microsoft Graph.
+//! OneDrive, personal and for work or school, through Microsoft Graph.
 
 use super::http::{self, SHORT, encode, encode_path, send, time_for};
 use super::{
@@ -31,6 +31,10 @@ fn setting(name: &str, normal: &str) -> String {
 fn graph() -> String {
     setting("LTF_GRAPH_URL", "https://graph.microsoft.com/v1.0")
 }
+
+/// The app's registration in Microsoft Entra: public, for work, school, and
+/// personal accounts, with the redirect address http://localhost.
+pub const CLIENT_ID: &str = "2e7f22ae-3f9e-489d-b3f2-4fb0a3373a17";
 
 fn authority(tenant: &str) -> String {
     let tenant = if tenant.trim().is_empty() {

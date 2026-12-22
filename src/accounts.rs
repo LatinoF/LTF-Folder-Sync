@@ -94,6 +94,9 @@ pub struct SignIn {
     pub password: String,
     /// Two-factor code of MEGA.
     pub code: String,
+    /// OneDrive: the user signs in through an app registration of their own.
+    #[serde(skip)]
+    pub own_app: bool,
 }
 
 // Never write the password anywhere by accident.
@@ -218,6 +221,7 @@ pub fn sign_in(form: SignIn, control: &Control) -> Result<()> {
         mut account,
         password,
         code,
+        ..
     } = form;
     for text in [
         &mut account.server,
@@ -275,8 +279,13 @@ pub fn sign_in(form: SignIn, control: &Control) -> Result<()> {
             password
         }
         Kind::OneDrive => {
+            // Without a registration of their own, the app's, which takes
+            // work, school, and personal accounts.
             if account.client_id.is_empty() {
-                return Err(Error::other("Enter the client ID of your app registration"));
+                account.client_id = onedrive::CLIENT_ID.to_owned();
+                if account.tenant.is_empty() {
+                    account.tenant = "common".to_owned();
+                }
             }
             let login = onedrive::sign_in(&account.client_id, &account.tenant, control, browser)?;
             account.user = login.user;

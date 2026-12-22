@@ -1,3 +1,8 @@
+## v1.0.3 - 2026-12-22
+- **Type:** patch
+- **Description:** OneDrive signs in with one click for personal, work, and school accounts; service logos are monochrome; the tray icon is the sync arrows, still when idle and turning during a sync.
+- **Notes:** The app's own Entra registration is built in; a registration of one's own stays under "Use my own app registration".
+
 ## v1.0.2 - 2026-12-22
 - **Type:** patch
 - **Description:** Each sync can be turned off, the tray icon turns while a sync runs, services show their logos, and the Sync settings have their lists next to their names.

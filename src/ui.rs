@@ -148,6 +148,8 @@ pub enum Message {
     SignInCertificate(bool),
     SignIn,
     OpenEntra,
+    /// OneDrive: sign in through an app registration of one's own.
+    OwnApp(bool),
     AskRemoveAccount(String),
     RemoveAccountClosed(ContentDialogResult),
 
@@ -618,13 +620,16 @@ impl MainWindow {
                 if let Some(kind) = accounts::Kind::ALL.into_iter().find(|kind| kind.name() == name) {
                     let mut account = accounts::Account { kind, ..Default::default() };
                     // The same registration serves every account.
-                    if let Some(other) = self.state.accounts.iter().find(|other| other.kind == accounts::Kind::OneDrive)
-                        && kind == accounts::Kind::OneDrive
+                    let mut own_app = false;
+                    if let Some(other) = self.state.accounts.iter().find(|other| {
+                        other.kind == accounts::Kind::OneDrive && other.client_id != crate::sync::onedrive::CLIENT_ID
+                    }) && kind == accounts::Kind::OneDrive
                     {
                         account.client_id.clone_from(&other.client_id);
                         account.tenant.clone_from(&other.tenant);
+                        own_app = true;
                     }
-                    self.sign_in = Some(SignIn { account, ..SignIn::default() });
+                    self.sign_in = Some(SignIn { account, own_app, ..SignIn::default() });
                     self.state.shares = None;
                     self.tell(&Command::CancelSignIn);
                 }
@@ -676,6 +681,13 @@ impl MainWindow {
                     self.tell(&Command::SignIn(Box::new(form.clone())));
                 }
             }
+            Message::OwnApp(own) => self.change_form(|form| {
+                form.own_app = own;
+                if !own {
+                    form.account.client_id.clear();
+                    form.account.tenant.clear();
+                }
+            }),
             Message::OpenEntra => {
                 if open::that("https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade").is_err() {
                     self.status = "Cannot open the browser".into();
@@ -932,9 +944,8 @@ impl Component for MainWindow {
                 Page::Settings
             } else {
                 page.unwrap_or(match wanted.as_str() {
-                    "newaccount" | "addshare" | "addcloud" | "addmega" | "connected" => {
-                        Page::Accounts
-                    }
+                    "newaccount" | "addshare" | "addcloud" | "addmega" | "addonedrive"
+                    | "connected" => Page::Accounts,
                     _ => Page::Folders,
                 })
             },
@@ -964,6 +975,7 @@ impl Component for MainWindow {
                 ("addshare", accounts::Kind::Share),
                 ("addcloud", accounts::Kind::Nextcloud),
                 ("addmega", accounts::Kind::Mega),
+                ("addonedrive", accounts::Kind::OneDrive),
             ]
             .into_iter()
             .find(|(name, _)| *name == wanted)

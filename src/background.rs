@@ -187,6 +187,8 @@ unsafe extern "system" fn procedure(
             };
         }
         WM_TIMER => events::send(AppEvent::Timer(wparam)),
+        // Light or dark taskbar: the arrows follow.
+        WM_SETTINGCHANGE => tray::theme_changed(hwnd),
         link::SHOW => events::send(AppEvent::Tray(tray::Event::Open)),
         tray::MESSAGE => {
             if let Some(event) = tray::clicked(hwnd, lparam, PAUSED.get()) {

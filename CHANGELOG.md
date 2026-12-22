@@ -1,3 +1,8 @@
+## v1.0.5 - 2026-12-22
+- **Type:** patch
+- **Description:** Sync cards use their width: kind, name, and status on the left, the two places side by side in a panel with their service, the buttons on the right; on narrow windows the places sit under the name.
+- **Notes:** A sync waiting for approval shows Review in place of Sync, so every card has two buttons and the cards line up.
+
 ## v1.0.4 - 2026-12-22
 - **Type:** patch
 - **Description:** Sync cards start with their kind and schedule, have the on/off switch on the left and show each place's logo; the OneDrive logo draws correctly; the tray arrows are thicker.

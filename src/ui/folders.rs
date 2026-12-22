@@ -225,28 +225,72 @@ impl MainWindow {
         self.state.accounts.iter().find(|account| account.id == id)
     }
 
-    /// The logo of the place's service, or a folder for this PC.
-    fn place_icon(&self, place: &Place) -> View {
-        match self.account(&place.account) {
-            Some(account) if !place.account.is_empty() => logo(account.kind, 14.0),
-            _ => sized_icon(Icon::Folder, 14.0),
-        }
-    }
-
-    fn place_text(&self, place: &Place) -> String {
-        if place.account.is_empty() {
-            return place.path.clone();
-        }
-        let account = self
-            .account(&place.account)
-            .map_or("Removed account".to_owned(), Account::title);
+    /// A place of a sync: its service and where on it, with its logo.
+    fn place_view(&self, place: &Place) -> View {
         let path = place.path.trim_matches(['/', '\\']);
-        let line = if account.starts_with('\\') { '\\' } else { '/' };
-        if path.is_empty() {
-            account
-        } else {
-            format!("{account}{line}{path}")
-        }
+        let (icon, service, line) = match self.account(&place.account) {
+            _ if place.account.is_empty() => (
+                sized_icon(Icon::Folder, 16.0),
+                "THIS PC".to_owned(),
+                place.path.clone(),
+            ),
+            None => (
+                sized_icon(Icon::Warning, 16.0),
+                "REMOVED ACCOUNT".to_owned(),
+                format!("/{path}"),
+            ),
+            Some(account) => {
+                let server = account
+                    .server
+                    .trim_start_matches("https://")
+                    .trim_start_matches("http://");
+                let (service, line) = match account.kind {
+                    Kind::Share => (
+                        "NETWORK SHARE".to_owned(),
+                        if path.is_empty() {
+                            server.to_owned()
+                        } else {
+                            format!("{server}\\{path}")
+                        },
+                    ),
+                    Kind::Nextcloud | Kind::WebDav => (
+                        format!("{} · {server}", account.kind.name().to_uppercase()),
+                        format!("/{path}"),
+                    ),
+                    Kind::OneDrive | Kind::Mega => (
+                        format!("{} · {}", account.kind.name().to_uppercase(), account.user),
+                        format!("/{path}"),
+                    ),
+                };
+                (logo(account.kind, 16.0), service, line)
+            }
+        };
+        stack_spaced(
+            2.0,
+            vec![
+                TextBlock::new()
+                    .text(service)
+                    .font_size(11.0)
+                    .font_weight(FontWeight::SEMI_BOLD)
+                    .opacity(0.6)
+                    .max_lines(1)
+                    .text_trimming(TextTrimming::CharacterEllipsis)
+                    .into(),
+                Grid::new()
+                    .columns([GridLength::Auto, GridLength::STAR])
+                    .column_spacing(8.0)
+                    .children((
+                        cell(0, icon),
+                        cell(
+                            1,
+                            TextBlock::new()
+                                .text(line)
+                                .max_lines(1)
+                                .text_trimming(TextTrimming::CharacterEllipsis),
+                        ),
+                    )),
+            ],
+        )
     }
 
     // ----------------------------------------------------------- Folders
@@ -317,16 +361,15 @@ impl MainWindow {
             status.phase,
             Phase::Waiting | Phase::Running | Phase::Stopping
         );
-        let mut actions = Vec::new();
-        if status.phase == Phase::Asking {
-            actions.push(button(
+        // Two buttons on every card, so the cards line up.
+        let mut actions = vec![if status.phase == Phase::Asking {
+            button(
                 ctx,
                 Icon::Warning,
                 "Review",
                 Message::AskApproval(Some(id())),
-            ));
-        }
-        actions.push(if busy {
+            )
+        } else if busy {
             command(
                 ctx,
                 Icon::Stop,
@@ -337,7 +380,7 @@ impl MainWindow {
             )
         } else {
             button(ctx, Icon::Refresh, "Sync", Message::StartSync(id()))
-        });
+        }];
         actions.push(button(
             ctx,
             Icon::Edit,
@@ -395,22 +438,29 @@ impl MainWindow {
             .max_lines(1)
             .text_trimming(TextTrimming::CharacterEllipsis)
             .into();
-        let route = Grid::new()
-            .columns([
-                GridLength::Auto,
-                GridLength::Auto,
-                GridLength::Auto,
-                GridLength::Auto,
-                GridLength::STAR,
-            ])
-            .column_spacing(6.0)
-            .children((
-                cell(0, self.place_icon(&job.left)),
-                cell(1, one_line(self.place_text(&job.left))),
-                cell(2, one_line(arrow)),
-                cell(3, self.place_icon(&job.right)),
-                cell(4, one_line(self.place_text(&job.right))),
-            ));
+        // The two places side by side, each under the name of its service.
+        let route = Border::new()
+            .background(ThemeBrush::ControlFill)
+            .corner_radius(6.0)
+            .padding(Thickness::new(14.0, 10.0, 14.0, 10.0))
+            .vertical_alignment(VerticalAlignment::Center)
+            .content(
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto, GridLength::STAR])
+                    .column_spacing(14.0)
+                    .children((
+                        cell(0, self.place_view(&job.left)),
+                        cell(
+                            1,
+                            TextBlock::new()
+                                .text(arrow)
+                                .font_size(20.0)
+                                .opacity(0.72)
+                                .vertical_alignment(VerticalAlignment::Center),
+                        ),
+                        cell(2, self.place_view(&job.right)),
+                    )),
+            );
         let toggled = id();
         let switch = Border::new()
             .vertical_alignment(VerticalAlignment::Center)
@@ -424,22 +474,55 @@ impl MainWindow {
             } else {
                 "Off: syncs only when you click Sync"
             });
-        let text = Border::new()
-            .opacity(if job.enabled { 1.0 } else { 0.5 })
-            .content(stack_spaced(4.0, vec![kind, name, route, state]));
-        let row = Grid::new()
-            .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
-            .column_spacing(20.0)
-            .children((
-                cell(0, switch),
-                cell(1, text),
-                cell(
-                    2,
+        let faded = |view: View| -> View {
+            Border::new()
+                .opacity(if job.enabled { 1.0 } else { 0.5 })
+                .vertical_alignment(VerticalAlignment::Center)
+                .content(view)
+        };
+        // As wide as the widest pair of buttons, so the cards line up.
+        let actions = Border::new()
+            .vertical_alignment(VerticalAlignment::Center)
+            .min_width(236.0)
+            .content(
+                Border::new()
+                    .horizontal_alignment(HorizontalAlignment::Right)
+                    .content(horizontal(8.0, actions)),
+            );
+        let about = stack_spaced(4.0, vec![kind, name, state]);
+        // Wide: one row. Narrow: the places under the name.
+        let row = if self.content_width() >= 1000.0 {
+            Grid::new()
+                .columns([
+                    GridLength::Auto,
+                    GridLength::Star(2.0),
+                    GridLength::Star(3.0),
+                    GridLength::Auto,
+                ])
+                .column_spacing(20.0)
+                .children((
+                    cell(0, switch),
+                    cell(1, faded(about)),
+                    cell(2, faded(route)),
+                    cell(3, actions),
+                ))
+        } else {
+            Grid::new()
+                .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
+                .rows([GridLength::Auto, GridLength::Auto])
+                .column_spacing(20.0)
+                .row_spacing(12.0)
+                .children((
+                    cell(0, switch),
+                    cell(1, faded(about)),
+                    cell(2, actions),
                     Border::new()
-                        .vertical_alignment(VerticalAlignment::Center)
-                        .content(horizontal(8.0, actions)),
-                ),
-            ));
+                        .grid_row(1)
+                        .grid_column(1)
+                        .grid_column_span(2)
+                        .content(faded(route)),
+                ))
+        };
         let mut parts = vec![row];
         parts.extend(progress);
         card(stack_spaced(12.0, parts))

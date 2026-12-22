@@ -62,7 +62,8 @@ pub(super) fn kind_icon(kind: Kind) -> Icon {
     match kind {
         Kind::Share => Icon::Server,
         Kind::WebDav => Icon::Globe,
-        Kind::Nextcloud | Kind::OneDrive | Kind::Mega => Icon::Cloud,
+        Kind::Nextcloud | Kind::OneDrive => Icon::Cloud,
+        Kind::Mega => Icon::Shield,
     }
 }
 
@@ -90,9 +91,10 @@ fn choice_of(
     name: &str,
     options: Vec<String>,
     selected: Option<usize>,
+    round: u64,
     message: impl Fn(usize) -> Message + 'static,
 ) -> View {
-    let key = options.join("\n");
+    let key = format!("{round}\n{}", options.join("\n"));
     let list = ComboBox::new()
         .automation_name(name)
         .horizontal_alignment(HorizontalAlignment::Stretch)
@@ -102,6 +104,27 @@ fn choice_of(
             ctx.callback(move |index: Option<usize>| index.map_or(Message::Nothing, &message)),
         );
     Grid::new().keyed_children([KeyedView::new(key, list)])
+}
+
+/// Buttons in a grid as wide as the page, each at least `least` wide.
+fn grid_of(width: f64, least: f64, items: Vec<View>) -> View {
+    let count = ((width / least) as usize).max(1);
+    let rows = items.len().div_ceil(count);
+    let cells = items.into_iter().enumerate().map(|(index, item)| {
+        KeyedView::new(
+            index as u64,
+            Border::new()
+                .grid_column((index % count) as i32)
+                .grid_row((index / count) as i32)
+                .content(item),
+        )
+    });
+    Grid::new()
+        .columns(vec![GridLength::STAR; count])
+        .rows(vec![GridLength::Auto; rows])
+        .column_spacing(8.0)
+        .row_spacing(8.0)
+        .keyed_children(cells.collect::<Vec<_>>())
 }
 
 fn password_field(ctx: &Ctx, name: &str, value: &str, message: fn(String) -> Message) -> View {
@@ -453,6 +476,7 @@ impl MainWindow {
     fn place_card(&self, ctx: &Ctx, title: &str, place: &Place, left: bool) -> View {
         let mut names = vec!["This PC and its drives".to_owned()];
         names.extend(self.state.accounts.iter().map(Account::title));
+        names.push("Add an account…".to_owned());
         let selected = if place.account.is_empty() {
             Some(0)
         } else {
@@ -476,6 +500,7 @@ impl MainWindow {
                     &format!("{title}, place"),
                     names,
                     selected,
+                    self.choice_round,
                     move |index| Message::DraftAccount(left, index),
                 ),
                 Grid::new()
@@ -502,8 +527,16 @@ impl MainWindow {
     // ---------------------------------------------------------- Accounts
 
     pub(super) fn accounts_page(&self, ctx: &Ctx) -> View {
+        if let Some(id) = &self.connected
+            && let Some(account) = self.account(id)
+        {
+            return self.connected_view(ctx, account);
+        }
         if let Some(form) = &self.sign_in {
             return self.sign_in_form(ctx, form);
+        }
+        if self.choosing {
+            return self.kinds(ctx);
         }
         let mut parts = vec![
             page_header("Accounts", &self.status),
@@ -515,32 +548,66 @@ impl MainWindow {
                     "Add account",
                     accent_if(true),
                     true,
-                    Message::OpenSignIn(None),
+                    Message::AddAccount,
                 )],
             ),
         ];
         if self.state.accounts.is_empty() {
-            parts.push(card(label(
-                "Folders on this PC and connected network drives work without an account.",
+            parts.push(card(stack_spaced(
+                4.0,
+                vec![
+                    strong("No accounts yet"),
+                    dim("Add one for a network share, Nextcloud, WebDAV, OneDrive, or MEGA. Folders on this PC and mapped network drives work without an account."),
+                ],
             )));
         }
         let cards = self.state.accounts.iter().map(|account| {
             let id = || account.id.clone();
-            let second = if account.kind == Kind::Share && account.user.is_empty() {
-                "Without a user name"
-            } else {
-                &account.user
+            let who = match account.kind {
+                Kind::Share if account.user.is_empty() => "your Windows sign-in".to_owned(),
+                Kind::OneDrive | Kind::Mega => account.user.clone(),
+                _ if account.user.is_empty() => String::new(),
+                _ => account.user.clone(),
             };
-            let title = match account.kind {
-                Kind::OneDrive | Kind::Mega => account.kind.name().to_owned(),
-                _ => account.title(),
+            let (title, what) = match account.kind {
+                Kind::OneDrive | Kind::Mega => (account.kind.name().to_owned(), who),
+                Kind::Share => (account.server.clone(), format!("Network share · {who}")),
+                kind => {
+                    let host = account
+                        .server
+                        .trim_start_matches("https://")
+                        .trim_start_matches("http://")
+                        .to_owned();
+                    (
+                        host,
+                        if who.is_empty() {
+                            kind.name().to_owned()
+                        } else {
+                            format!("{} · {who}", kind.name())
+                        },
+                    )
+                }
+            };
+            let users: Vec<&str> = self
+                .settings
+                .jobs
+                .iter()
+                .filter(|job| job.left.account == account.id || job.right.account == account.id)
+                .map(|job| job.name.as_str())
+                .collect();
+            let used = match users.as_slice() {
+                [] => "Not used by a sync yet".to_owned(),
+                [one] => format!("Used by {one}"),
+                [one, two] => format!("Used by {one} and {two}"),
+                [one, rest @ ..] => format!("Used by {one} and {} more", rest.len()),
             };
             KeyedView::new(
                 account.id.clone(),
                 item(
                     kind_icon(account.kind),
-                    vec![strong(title), one_line(second)],
+                    vec![strong(title), one_line(what), one_line(used)],
                     vec![
+                        button(ctx, Icon::Add, "Add sync", Message::SyncWithAccount(id())),
                         button(
                             ctx,
                             Icon::Person,
@@ -561,9 +628,93 @@ impl MainWindow {
         stack(parts)
     }
 
+    /// The kinds of places, to choose the one to add.
+    fn kinds(&self, ctx: &Ctx) -> View {
+        let tile = |id: &'static str, icon: Icon, title: &str, about: &str| {
+            Button::new()
+                .automation_name(title)
+                .horizontal_alignment(HorizontalAlignment::Stretch)
+                .vertical_alignment(VerticalAlignment::Stretch)
+                .horizontal_content_alignment(HorizontalAlignment::Left)
+                .vertical_content_alignment(VerticalAlignment::Top)
+                .on_click(ctx.message(Message::ChooseKind(id)))
+                .content(padded(
+                    8.0,
+                    stack_spaced(
+                        10.0,
+                        vec![
+                            Border::new()
+                                .horizontal_alignment(HorizontalAlignment::Left)
+                                .content(sized_icon(icon, 26.0)),
+                            stack_spaced(2.0, vec![strong(title), dim(about)]),
+                        ],
+                    ),
+                ))
+        };
+        let tiles = vec![
+            tile(
+                "Nextcloud",
+                kind_icon(Kind::Nextcloud),
+                "Nextcloud",
+                "Sign in in your browser. This app never sees your password.",
+            ),
+            tile(
+                "OneDrive",
+                kind_icon(Kind::OneDrive),
+                "OneDrive",
+                "OneDrive for work or school, with an app registration of your own.",
+            ),
+            tile(
+                "MEGA",
+                kind_icon(Kind::Mega),
+                "MEGA",
+                "Your MEGA cloud drive, encrypted and decrypted on this PC.",
+            ),
+            tile(
+                "Network share",
+                kind_icon(Kind::Share),
+                "Network share",
+                "A shared folder on a NAS or another PC in your network.",
+            ),
+            tile(
+                "WebDAV",
+                kind_icon(Kind::WebDav),
+                "WebDAV",
+                "Any server that offers WebDAV, with a user name and password.",
+            ),
+            tile(
+                "local",
+                Icon::System,
+                "This PC",
+                "Folders on this PC and mapped network drives need no account.",
+            ),
+        ];
+        let back = if self.return_to.is_some() {
+            "Back to the sync"
+        } else {
+            "Cancel"
+        };
+        stack(vec![
+            page_header("Add an account", &self.status),
+            dim("Choose where your files are."),
+            columns(self.content_width(), 3, tiles),
+            horizontal(
+                8.0,
+                vec![button(ctx, Icon::Back, back, Message::CloseSignIn)],
+            ),
+        ])
+    }
+
     fn sign_in_form(&self, ctx: &Ctx, form: &crate::accounts::SignIn) -> View {
         let account = &form.account;
+        let again = !account.id.is_empty();
         let width = self.content_width();
+        let busy = self.state.signing_in;
+        let error = if busy {
+            ""
+        } else {
+            self.state.sign_in_error.as_str()
+        };
         let text = |name: &str, hint: &str, value: &str, message: fn(String) -> Message| {
             named(name, text_field(name, hint, value, ctx.callback(message)))
         };
@@ -573,132 +724,201 @@ impl MainWindow {
                 password_field(ctx, name, &form.password, Message::SignInPassword),
             )
         };
+        // Only needed for servers with a certificate of their own.
         let certificate = || {
-            let name = "Accept any certificate";
-            split_row(
-                middle(name).into(),
-                switch(
-                    name,
-                    account.any_certificate,
-                    ctx.callback(Message::SignInCertificate),
-                ),
-            )
+            (account.any_certificate || error.to_lowercase().contains("certificate")).then(|| {
+                let name = "Accept any certificate";
+                split_row(
+                    stack_spaced(
+                        2.0,
+                        vec![
+                            middle(name).into(),
+                            dim("Only for a server of your own with a certificate it made itself"),
+                        ],
+                    ),
+                    switch(
+                        name,
+                        account.any_certificate,
+                        ctx.callback(Message::SignInCertificate),
+                    ),
+                )
+            })
         };
         let user = |name: &str| text(name, "", &account.user, Message::SignInUser);
-        let fields = match account.kind {
-            Kind::Share => vec![
-                text(
-                    "Share",
-                    r"\\server\share",
+        let (about, ready, mut fields): (&str, bool, Vec<View>) = match account.kind {
+            Kind::Share => {
+                let mut fields = vec![
+                    Grid::new()
+                        .columns([GridLength::STAR, GridLength::Auto])
+                        .column_spacing(8.0)
+                        .children((
+                            Border::new().grid_column(0).content(text(
+                                "Share",
+                                r"\\nas\Photos, or only nas to look for its shares",
+                                &account.server,
+                                Message::SignInServer,
+                            )),
+                            Border::new()
+                                .grid_column(1)
+                                .vertical_alignment(VerticalAlignment::Bottom)
+                                .content(button(
+                                    ctx,
+                                    Icon::Search,
+                                    "Find shares",
+                                    Message::FindShares,
+                                )),
+                        )),
+                ];
+                match &self.state.shares {
+                    Some((server, Ok(names))) if names.is_empty() => {
+                        fields.push(dim(format!("{server} shares no folders")))
+                    }
+                    Some((_, Ok(names))) => {
+                        let chosen = crate::accounts::share_address(&account.server).to_lowercase();
+                        let chips = names.iter().map(|name| {
+                            let active = chosen.ends_with(&format!("\\{}", name.to_lowercase()));
+                            Button::new()
+                                .style(accent_if(active))
+                                .automation_name(name.as_str())
+                                .horizontal_alignment(HorizontalAlignment::Stretch)
+                                .horizontal_content_alignment(HorizontalAlignment::Left)
+                                .on_click(ctx.message(Message::PickShare(name.clone())))
+                                .content(horizontal(
+                                    8.0,
+                                    vec![small_icon(Icon::Folder), middle(name.clone()).into()],
+                                ))
+                        });
+                        fields.push(stack_spaced(
+                            6.0,
+                            vec![
+                                middle_dim("Shares").into(),
+                                grid_of(width - 34.0, 170.0, chips.collect()),
+                            ],
+                        ));
+                    }
+                    Some((_, Err(problem))) => fields.push(dim(problem.clone())),
+                    None => {}
+                }
+                fields.push(columns(
+                    width - 34.0,
+                    2,
+                    vec![user("User name"), secret("Password")],
+                ));
+                (
+                    "Leave the user name empty to use your Windows sign-in.",
+                    crate::accounts::share_address(&account.server)
+                        .matches('\\')
+                        .count()
+                        >= 3,
+                    fields,
+                )
+            }
+            Kind::Nextcloud => (
+                "Your browser opens to approve the access. Nextcloud then gives this app a password of its own, which you can revoke in its security settings.",
+                !account.server.trim().is_empty(),
+                vec![text(
+                    "Server address",
+                    "cloud.example.com",
                     &account.server,
                     Message::SignInServer,
-                ),
-                user("User name"),
-                secret("Password"),
-            ],
-            Kind::Nextcloud => {
+                )],
+            ),
+            Kind::WebDav => (
+                "The address of the folder that the server offers over WebDAV.",
+                !account.server.trim().is_empty(),
                 vec![
                     text(
-                        "Server",
-                        "cloud.example.com",
+                        "Address",
+                        "https://example.com/dav",
                         &account.server,
                         Message::SignInServer,
                     ),
-                    certificate(),
-                ]
-            }
-            Kind::WebDav => vec![
-                text(
-                    "Address",
-                    "https://example.com/dav",
-                    &account.server,
-                    Message::SignInServer,
-                ),
-                user("User name"),
-                secret("Password"),
-                certificate(),
-            ],
-            Kind::OneDrive => vec![
-                text(
-                    "Client ID",
-                    "00000000-0000-0000-0000-000000000000",
-                    &account.client_id,
-                    Message::SignInClient,
-                ),
-                text(
-                    "Tenant",
-                    "example.onmicrosoft.com",
-                    &account.tenant,
-                    Message::SignInTenant,
-                ),
-                split_row(
-                    dim(
-                        "Register an app in Microsoft Entra, for mobile and desktop, with the redirect address http://localhost",
+                    columns(width - 34.0, 2, vec![user("User name"), secret("Password")]),
+                ],
+            ),
+            Kind::OneDrive => (
+                "Your browser opens to sign in with Microsoft.",
+                !account.client_id.trim().is_empty(),
+                vec![
+                    columns(
+                        width - 34.0,
+                        2,
+                        vec![
+                            text(
+                                "Client ID",
+                                "00000000-0000-0000-0000-000000000000",
+                                &account.client_id,
+                                Message::SignInClient,
+                            ),
+                            text(
+                                "Tenant",
+                                "organizations",
+                                &account.tenant,
+                                Message::SignInTenant,
+                            ),
+                        ],
                     ),
-                    button(ctx, Icon::External, "Open Entra", Message::OpenEntra),
-                ),
-            ],
-            Kind::Mega => vec![
-                user("E-mail address"),
-                secret("Password"),
-                text(
-                    "Two-factor code",
-                    "Only if you use one",
-                    &form.code,
-                    Message::SignInCode,
-                ),
-            ],
+                    split_row(
+                        dim(
+                            "Register an app in Microsoft Entra, for mobile and desktop, with the redirect address http://localhost",
+                        ),
+                        button(ctx, Icon::External, "Open Entra", Message::OpenEntra),
+                    ),
+                ],
+            ),
+            Kind::Mega => {
+                let mut fields = vec![columns(
+                    width - 34.0,
+                    2,
+                    vec![user("E-mail address"), secret("Password")],
+                )];
+                // Only once MEGA asks for it.
+                if !form.code.is_empty() || error.contains("two-factor") {
+                    fields.push(text(
+                        "Two-factor code",
+                        "123456",
+                        &form.code,
+                        Message::SignInCode,
+                    ));
+                }
+                (
+                    "The first sign-in can take a minute: MEGA asks this PC to solve a small puzzle first.",
+                    !account.user.trim().is_empty() && !form.password.is_empty(),
+                    fields,
+                )
+            }
         };
-        let mut parts = vec![page_header(
-            if account.id.is_empty() {
-                "New account"
-            } else {
-                "Sign in again"
-            },
-            &self.status,
-        )];
-        if account.id.is_empty() {
-            let widths = [88.0, 60.0, 50.0, 54.0, 34.0];
-            let tabs: Vec<Tab> = Kind::ALL
-                .into_iter()
-                .zip(widths)
-                .map(|(kind, text)| Tab {
-                    id: kind.name(),
-                    label: kind.name().into(),
-                    name: kind.name().into(),
-                    icon: kind_icon(kind),
-                    text,
-                })
-                .collect();
-            parts.push(tab_bar(
-                ctx,
-                &tabs,
-                account.kind.name(),
-                width,
-                Message::SignInKind,
-                self.is_dark,
-                false,
-            ));
+        fields.extend(certificate());
+        if busy {
+            fields.push(
+                ProgressBar::new()
+                    .automation_name("Signing in")
+                    .is_indeterminate(true)
+                    .into(),
+            );
         }
-        // Built anew for each kind, so no field shows the text of another.
-        parts.push(StackPanel::new().keyed_children([KeyedView::new(
-            account.kind.name(),
-            card(stack_spaced(16.0, fields)),
-        )]));
-        let busy = self.state.signing_in;
+        let title = match account.kind {
+            _ if again => format!("Sign in to {}", account.title()),
+            Kind::Share => "Add a network share".to_owned(),
+            kind => format!("Add {}", kind.name()),
+        };
         let mut end = vec![
             command(
                 ctx,
                 Icon::Person,
                 "Sign in",
                 accent_if(true),
-                !busy,
+                !busy && ready,
                 Message::SignIn,
             ),
-            button(ctx, Icon::Cancel, "Cancel", Message::CloseSignIn),
+            if again {
+                button(ctx, Icon::Cancel, "Cancel", Message::CloseSignIn)
+            } else {
+                button(ctx, Icon::Back, "Back", Message::BackToKinds)
+            },
         ];
         let note = match account.kind {
-            _ if !busy => self.state.sign_in_error.as_str(),
+            _ if !busy => "",
             Kind::Nextcloud | Kind::OneDrive => "Go on in your browser",
             Kind::Mega => "Signing in, which can take a minute",
             _ => "Signing in",
@@ -706,10 +926,75 @@ impl MainWindow {
         if !note.is_empty() {
             end.push(middle(note).into());
         }
+        let mut parts = vec![
+            page_header(&title, &self.status),
+            // Built anew for each kind, so no field shows the text of another.
+            StackPanel::new().keyed_children([KeyedView::new(
+                account.kind.name(),
+                card(stack_spaced(16.0, {
+                    let mut all = vec![
+                        Grid::new()
+                            .columns([GridLength::Auto, GridLength::STAR])
+                            .column_spacing(14.0)
+                            .children((
+                                cell(0, sized_icon(kind_icon(account.kind), 26.0)),
+                                cell(1, dim(about)),
+                            )),
+                    ];
+                    all.extend(fields);
+                    all
+                })),
+            )]),
+        ];
+        if !error.is_empty() {
+            let mut line = vec![
+                Grid::new()
+                    .columns([GridLength::Auto, GridLength::STAR])
+                    .column_spacing(10.0)
+                    .children((
+                        cell(0, small_icon(Icon::Warning)),
+                        cell(1, label(error.to_owned())),
+                    )),
+            ];
+            if error == crate::accounts::NEXTCLOUD_FOUND {
+                line = vec![split_row(
+                    line.remove(0),
+                    button(ctx, Icon::Cloud, "Use Nextcloud", Message::UseNextcloud),
+                )];
+            }
+            parts.push(card(stack(line)));
+        }
         parts.push(horizontal(8.0, end));
         stack(parts)
     }
 
+    fn connected_view(&self, ctx: &Ctx, account: &Account) -> View {
+        stack(vec![
+            page_header("Account added", &self.status),
+            card(stack_spaced(
+                16.0,
+                vec![
+                    Grid::new()
+                        .columns([GridLength::Auto, GridLength::STAR])
+                        .column_spacing(16.0)
+                        .children((
+                            cell(0, sized_icon(Icon::Check, 32.0)),
+                            cell(
+                                1,
+                                stack_spaced(2.0, vec![strong(format!("{} is ready", account.title())), dim("Add a sync to keep one of its folders the same as a folder on this PC.")]),
+                            ),
+                        )),
+                    horizontal(
+                        8.0,
+                        vec![
+                            command(ctx, Icon::Add, "Add a sync", accent_if(true), true, Message::SyncWithAccount(account.id.clone())),
+                            button(ctx, Icon::Check, "Done", Message::ConnectedDone),
+                        ],
+                    ),
+                ],
+            )),
+        ])
+    }
     // ---------------------------------------------------------- Activity
 
     pub(super) fn activity_page(&self, ctx: &Ctx) -> View {

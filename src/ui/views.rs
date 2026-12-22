@@ -6,8 +6,9 @@ use super::widgets::*;
 use super::*;
 
 /// Name, symbol, and text width of the tabs in Settings.
-pub(super) const SETTINGS_TABS: [(&str, Icon, f64); 3] = [
+pub(super) const SETTINGS_TABS: [(&str, Icon, f64); 4] = [
     ("General", Icon::Tune, 48.0),
+    ("Sync", Icon::TwoWay, 30.0),
     ("Customization", Icon::Palette, 89.0),
     ("Data", Icon::Database, 29.0),
 ];
@@ -48,6 +49,7 @@ impl MainWindow {
             true,
         );
         let body = match self.settings_tab {
+            "Sync" => self.sync_settings(ctx),
             "Customization" => self.customization_settings(ctx),
             "Data" => self.data_settings(ctx),
             _ => self.general_settings(ctx),
@@ -66,22 +68,9 @@ impl MainWindow {
         let row = |name: &str, value: bool, message: fn(bool) -> Message| {
             setting(name, switch(name, value, ctx.callback(message)))
         };
-        const TRANSFERS: [(&str, &str); 5] =
-            [("1", "1"), ("2", "2"), ("4", "4"), ("8", "8"), ("16", "16")];
-        let transfers = settings.transfers.to_string();
-        let mut switches = vec![setting(
-            "Files at once",
-            choice(
-                ctx,
-                "Files at once",
-                &TRANSFERS,
-                &transfers,
-                true,
-                Message::SetTransfers,
-            ),
-        )];
+        let mut cards = Vec::new();
         if settings::TRAY {
-            switches.extend([
+            cards.extend([
                 row(
                     "Start with Windows",
                     self.start_with_windows,
@@ -104,7 +93,14 @@ impl MainWindow {
                 ),
             ]);
         }
-        switches.extend([
+        let name = "Notifications";
+        cards.extend([
+            setting_with_note(
+                name,
+                "When a sync fails or waits for you",
+                switch(name, settings.notify, ctx.callback(Message::SetNotify)),
+            ),
+            self.update_setting(ctx),
             row(
                 "Check for updates",
                 settings.check_updates,
@@ -116,10 +112,85 @@ impl MainWindow {
                 Message::SetAutoUpdate,
             ),
         ]);
-        stack(vec![
-            columns(self.content_width(), 2, switches),
-            self.update_setting(ctx),
-        ])
+        columns(self.content_width(), 2, cards)
+    }
+
+    fn sync_settings(&self, ctx: &Ctx) -> View {
+        const TRANSFERS: [(&str, &str); 5] =
+            [("1", "1"), ("2", "2"), ("4", "4"), ("8", "8"), ("16", "16")];
+        const SYNCS: [(&str, &str); 5] =
+            [("1", "1"), ("2", "2"), ("3", "3"), ("4", "4"), ("6", "6")];
+        const SETTLE: [(&str, &str); 5] = [
+            ("2", "2 seconds"),
+            ("5", "5 seconds"),
+            ("10", "10 seconds"),
+            ("30", "30 seconds"),
+            ("60", "1 minute"),
+        ];
+        const SERVERS: [(&str, &str); 4] = [
+            ("5", "Every 5 minutes"),
+            ("10", "Every 10 minutes"),
+            ("30", "Every 30 minutes"),
+            ("60", "Every hour"),
+        ];
+        let settings = &self.settings;
+        let pick = |name: &str,
+                    note: &str,
+                    options: &[(&'static str, &'static str)],
+                    value: u32,
+                    message: fn(&'static str) -> Message| {
+            // The control below its words, which need the room.
+            card(stack_spaced(
+                10.0,
+                vec![
+                    stack_spaced(2.0, vec![middle(name).into(), dim(note)]),
+                    Border::new()
+                        .horizontal_alignment(HorizontalAlignment::Left)
+                        .content(choice(
+                            ctx,
+                            name,
+                            options,
+                            &value.to_string(),
+                            true,
+                            message,
+                        )),
+                ],
+            ))
+        };
+        columns(
+            self.content_width(),
+            2,
+            vec![
+                pick(
+                    "Files at once",
+                    "Copied at the same time by one sync",
+                    &TRANSFERS,
+                    settings.transfers,
+                    Message::SetTransfers,
+                ),
+                pick(
+                    "Syncs at once",
+                    "The others wait for their turn",
+                    &SYNCS,
+                    settings.syncs_at_once,
+                    Message::SetSyncsAtOnce,
+                ),
+                pick(
+                    "Wait after a change",
+                    "For syncs on every change, so programs can finish saving",
+                    &SETTLE,
+                    settings.settle_seconds,
+                    Message::SetSettle,
+                ),
+                pick(
+                    "Look for changes on servers",
+                    "Servers do not report their changes to syncs on every change",
+                    &SERVERS,
+                    settings.server_minutes,
+                    Message::SetServerCheck,
+                ),
+            ],
+        )
     }
 
     fn update_setting(&self, ctx: &Ctx) -> View {

@@ -13,15 +13,8 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Syncs that run at the same time.
-const AT_ONCE: usize = 3;
 /// Lines of the activity that are kept.
 const LINES: usize = 500;
-/// After the last change, so that a program can finish saving.
-const SETTLE: i64 = 5;
-/// Servers do not tell about changes, and sometimes neither do network
-/// drives: look for them from time to time.
-const LOOK_AGAIN: i64 = 10 * 60;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Phase {
@@ -75,6 +68,12 @@ struct Running {
 pub struct Engine {
     jobs: Vec<SyncJob>,
     transfers: usize,
+    at_once: usize,
+    /// Seconds after the last change, so that a program can finish saving.
+    settle: i64,
+    look_again: i64,
+    /// The problem last told about, by the id of the sync.
+    problems: HashMap<String, String>,
     pub paused: bool,
     pub statuses: HashMap<String, Status>,
     running: HashMap<String, Running>,
@@ -129,10 +128,12 @@ pub fn read_activity() -> Vec<Line> {
     read("activity.json").unwrap_or_default()
 }
 
-/// Seconds between two syncs, if there is a plan.
-fn interval(when: &str) -> Option<i64> {
+/// Seconds between two syncs, if there is a plan. `look_again` is for those
+/// on every change: servers do not tell about changes, and sometimes neither do
+/// network drives.
+fn interval(when: &str, look_again: i64) -> Option<i64> {
     match when {
-        "change" => Some(LOOK_AGAIN),
+        "change" => Some(look_again),
         "manual" => None,
         minutes => minutes
             .parse::<i64>()
@@ -175,6 +176,9 @@ impl Engine {
     /// Takes over the syncs as the user set them up.
     pub fn configure(&mut self, settings: &settings::AppSettings) {
         self.transfers = settings.transfers.clamp(1, 16) as usize;
+        self.at_once = settings.syncs_at_once.clamp(1, 8) as usize;
+        self.settle = i64::from(settings.settle_seconds.clamp(1, 600));
+        self.look_again = i64::from(settings.server_minutes.clamp(1, 1440)) * 60;
         let first = self.jobs.is_empty();
         let before = std::mem::replace(&mut self.jobs, settings.jobs.clone());
         for old in before {
@@ -269,7 +273,7 @@ impl Engine {
     /// Something changed in a watched folder.
     pub fn noticed(&mut self, id: &str) {
         if self.job(id).is_some_and(|job| job.when == "change") {
-            self.changed.insert(id.to_owned(), now() + SETTLE);
+            self.changed.insert(id.to_owned(), now() + self.settle);
         }
     }
 
@@ -310,7 +314,7 @@ impl Engine {
                 if status.is_some_and(|status| status.phase == Phase::Asking) {
                     continue;
                 }
-                let planned = interval(&job.when).map(|seconds| {
+                let planned = interval(&job.when, self.look_again).map(|seconds| {
                     let ended = status.map_or(0, |status| status.ended);
                     // A clock that was wrong must not stop it for long.
                     if ended > time { time } else { ended + seconds }
@@ -327,7 +331,7 @@ impl Engine {
             }
             due.iter().for_each(|id| self.request(id));
         }
-        while self.running.len() < AT_ONCE
+        while self.running.len() < self.at_once
             && let Some(id) = self.waiting.pop_front()
         {
             self.launch(&id);
@@ -438,7 +442,8 @@ impl Engine {
         }
     }
 
-    pub fn ended(&mut self, id: &str, outcome: &Outcome) {
+    /// Takes over the result. Returns a problem the user was not told about.
+    pub fn ended(&mut self, id: &str, outcome: &Outcome) -> Option<String> {
         self.running.remove(id);
         self.write_activity();
         let Some(job) = self.job(id) else {
@@ -447,7 +452,7 @@ impl Engine {
             if let Some(file) = state_file(id) {
                 let _ = std::fs::remove_file(file);
             }
-            return;
+            return None;
         };
         let name = job.name.clone();
         let (phase, note, count) = match outcome {
@@ -471,6 +476,19 @@ impl Engine {
                 outcome.copied, outcome.deleted, outcome.failed
             ));
         }
+        let problem = match phase {
+            Phase::Failed => Some(format!("{name}: {note}")),
+            Phase::Partly if count == 1 => Some(format!("{name}: 1 file could not be synced")),
+            Phase::Partly => Some(format!("{name}: {count} files could not be synced")),
+            Phase::Asking => Some(format!(
+                "{name} waits for you: it would delete {count} files"
+            )),
+            _ => None,
+        };
+        let told = match &problem {
+            Some(problem) => self.problems.insert(id.to_owned(), problem.clone()),
+            None => self.problems.remove(id),
+        };
         if phase == Phase::Failed {
             let event = Event {
                 what: What::Failed,
@@ -504,6 +522,7 @@ impl Engine {
             },
         );
         self.save();
+        problem.filter(|problem| told.as_ref() != Some(problem))
     }
 }
 

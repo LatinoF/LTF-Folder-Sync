@@ -22,15 +22,19 @@
 ## Features
 
 - **Three kinds of sync**: two-way, mirror (the second folder becomes an exact copy), and backup (copies, never deletes).
-- **Many places**: folders on this PC, network drives, shared folders (`\\server\share`, with a user name if needed), Nextcloud, any WebDAV server, OneDrive for work or school, and MEGA.
+- **Many places**: folders on this PC, network drives, shared folders on a NAS or another PC, Nextcloud, any WebDAV server, OneDrive for work or school, and MEGA.
+- **Easy accounts**: pick a service, sign in, and add a sync right away. It lists the shares of a server, and spots a Nextcloud server entered as WebDAV.
 - **When you want**: on every change, every few minutes to once a day, or only by hand. It goes on in the tray when the window is closed.
 - **Nothing lost by mistake**: a change wins over a deletion, a file changed on both sides is kept twice, a folder that is not there is never taken as "everything was deleted", and unusually many deletions wait for you to agree. Files deleted or replaced on this PC or on a share are kept for 30 days.
-- **Activity**: what was copied, deleted, or could not be synced, with a separate list of problems.
+- **Activity**: what was copied, deleted, or could not be synced, with a separate list of problems, and a notification when a sync fails or waits for you.
+- **Tunable**: files and syncs at once, how long to wait after a change, and how often servers are checked.
 - **Leave out** files and folders by name or pattern, such as `*.tmp; cache`.
 - **Safe sign-in**: Nextcloud and OneDrive sign in in your browser; passwords and tokens are kept encrypted for your Windows user only.
 - **Fluent design**: light and dark themes, accent colors, icon libraries, and fonts. **Updates** from GitHub releases.
 
 ![Edit a sync](docs/images/editor.png)
+
+![Add an account](docs/images/add-account.png)
 
 ![Activity](docs/images/activity.png)
 

@@ -498,6 +498,44 @@ pub struct Login {
     pub password: String,
 }
 
+/// The address of Nextcloud itself, also from one of its pages or of its
+/// WebDAV folder.
+fn nextcloud_base(server: &str) -> Result<String> {
+    let server = address(server)?;
+    let cut = [
+        "/index.php",
+        "/remote.php",
+        "/apps/",
+        "/login",
+        "/status.php",
+    ]
+    .iter()
+    .filter_map(|part| server.find(part))
+    .min();
+    Ok(cut.map_or(server.clone(), |at| server[..at].to_owned()))
+}
+
+/// Whether the server, or the one of this WebDAV address, is Nextcloud.
+pub fn is_nextcloud(server: &str, any_certificate: bool) -> bool {
+    let (Ok(base), Ok(client)) = (nextcloud_base(server), http::client(any_certificate)) else {
+        return false;
+    };
+    let answer = client
+        .get(format!("{base}/status.php"))
+        .timeout(SHORT)
+        .send();
+    answer
+        .ok()
+        .filter(|answer| answer.status().is_success())
+        .and_then(|answer| answer.json::<serde_json::Value>().ok())
+        .is_some_and(|status| {
+            status["productname"]
+                .as_str()
+                .is_some_and(|name| name.contains("Nextcloud"))
+                || status["installed"].as_bool() == Some(true)
+        })
+}
+
 /// Signs in to Nextcloud in the browser, which works with every way the
 /// server knows, also with two factors.
 pub fn sign_in(
@@ -506,7 +544,7 @@ pub fn sign_in(
     control: &Control,
     open: impl Fn(&str),
 ) -> Result<Login> {
-    let server = address(server)?;
+    let server = nextcloud_base(server)?;
     let client = http::client(any_certificate)?;
     let bad = || Error::other("This server does not answer like Nextcloud");
     let answer = send(control, || {
@@ -572,6 +610,22 @@ fn nextcloud_id(client: &Client, server: &str, user: &str, password: &str) -> Re
 #[cfg(test)]
 mod parsing {
     use super::*;
+
+    #[test]
+    fn nextcloud_is_found_from_any_of_its_addresses() {
+        for text in [
+            "cloud.example.com",
+            "https://cloud.example.com/",
+            "https://cloud.example.com/index.php/apps/files/?dir=/",
+            "https://cloud.example.com/remote.php/dav/files/alex",
+        ] {
+            assert_eq!(nextcloud_base(text).unwrap(), "https://cloud.example.com");
+        }
+        assert_eq!(
+            nextcloud_base("http://nas:8080/nextcloud/apps/files").unwrap(),
+            "http://nas:8080/nextcloud"
+        );
+    }
 
     #[test]
     fn answers_of_different_servers_are_understood() {

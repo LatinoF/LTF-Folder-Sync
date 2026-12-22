@@ -238,7 +238,12 @@ impl Background {
                 self.schedule();
             }
             AppEvent::Synced(id, outcome) => {
-                self.engine.ended(&id, &outcome);
+                if let Some(problem) = self.engine.ended(&id, &outcome)
+                    && self.settings.notify
+                    && !self.window_open()
+                {
+                    tray::notify(self.hwnd, &problem);
+                }
                 self.schedule();
                 self.release_memory_soon();
             }
@@ -253,6 +258,7 @@ impl Background {
                 }
                 self.release_memory_soon();
             }
+            AppEvent::Shares(server, found) => self.state.shares = Some((server, found)),
             AppEvent::Folders(place, folders) => {
                 self.state.folders = Some((place, folders));
                 self.release_memory_soon();
@@ -298,11 +304,7 @@ impl Background {
                 watch(self.window);
             }
             Command::Settings(settings) => {
-                if self.settings.jobs != settings.jobs
-                    || self.settings.transfers != settings.transfers
-                {
-                    self.engine.configure(&settings);
-                }
+                self.engine.configure(&settings);
                 self.settings = *settings;
                 self.schedule();
             }
@@ -335,6 +337,21 @@ impl Background {
                     log::line(&error);
                 }
                 self.state.accounts = accounts::list();
+            }
+            Command::FindShares(form) => {
+                self.state.shares = None;
+                std::thread::spawn(move || {
+                    let server = accounts::share_address(&form.account.server);
+                    let server = server
+                        .splitn(4, '\\')
+                        .take(3)
+                        .collect::<Vec<_>>()
+                        .join("\\");
+                    let found =
+                        crate::sync::local::shares(&server, &form.account.user, &form.password)
+                            .map_err(|error| error.text);
+                    events::send(AppEvent::Shares(server, found));
+                });
             }
             Command::Browse(place) => {
                 self.state.folders = None;

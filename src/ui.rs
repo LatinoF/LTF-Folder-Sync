@@ -126,7 +126,17 @@ pub enum Message {
     /// For a new account, or again for the one with this id.
     OpenSignIn(Option<String>),
     CloseSignIn,
-    SignInKind(&'static str),
+    /// Shows the kinds of account to choose from.
+    AddAccount,
+    /// The form for a kind of account, by its name, or "local" for this PC.
+    ChooseKind(&'static str),
+    BackToKinds,
+    FindShares,
+    PickShare(String),
+    UseNextcloud,
+    ConnectedDone,
+    /// Starts a new sync with a folder of this account.
+    SyncWithAccount(String),
     SignInServer(String),
     SignInUser(String),
     SignInPassword(String),
@@ -142,6 +152,10 @@ pub enum Message {
     ActivityTab(&'static str),
 
     SetTransfers(&'static str),
+    SetSyncsAtOnce(&'static str),
+    SetSettle(&'static str),
+    SetServerCheck(&'static str),
+    SetNotify(bool),
     SettingsTabSelected(&'static str),
     SetStartWithWindows(bool),
     SetStartMinimized(bool),
@@ -200,6 +214,14 @@ pub struct MainWindow {
     /// Whether it is for the left folder, and where the user is.
     browsing: Option<(bool, Place)>,
     sign_in: Option<SignIn>,
+    /// The kinds of account are shown.
+    choosing: bool,
+    /// The account that was just added.
+    connected: Option<String>,
+    /// The editor asked for a new account, for the left folder or not.
+    return_to: Option<bool>,
+    /// Grows when a list in the editor must be built anew.
+    choice_round: u64,
     removing: Option<String>,
     activity: Vec<engine::Line>,
     activity_tab: &'static str,
@@ -269,8 +291,41 @@ impl MainWindow {
             self.activity = engine::read_activity();
         }
         if state.signed_in > self.state.signed_in && self.background_known {
+            let again = self
+                .sign_in
+                .as_ref()
+                .is_some_and(|form| !form.account.id.is_empty());
+            let new = state
+                .accounts
+                .iter()
+                .find(|account| !self.state.accounts.iter().any(|old| old.id == account.id));
             self.sign_in = None;
-            self.status = "Signed in".into();
+            self.choosing = false;
+            match (new.map(|account| account.id.clone()), self.return_to.take()) {
+                (Some(id), Some(left)) => {
+                    if let Some(draft) = &mut self.draft {
+                        *(if left {
+                            &mut draft.left
+                        } else {
+                            &mut draft.right
+                        }) = Place {
+                            account: id,
+                            path: String::new(),
+                        };
+                    }
+                    self.choice_round += 1;
+                    self.page = Page::Folders;
+                    self.status = "Signed in: now choose the folder".into();
+                }
+                (Some(id), None) => self.connected = Some(id),
+                (None, _) => {
+                    self.status = if again {
+                        "Signed in again".into()
+                    } else {
+                        "Signed in".into()
+                    }
+                }
+            }
         }
         self.background_known = true;
         self.state = state;
@@ -421,6 +476,15 @@ impl MainWindow {
                     None => Some(SyncJob { id: crate::sync::unique(), ..SyncJob::default() }),
                 };
             }
+            Message::DraftAccount(left, index) if index > self.state.accounts.len() => {
+                // The last choice: a new account, then back here.
+                self.return_to = Some(left);
+                self.choice_round += 1;
+                self.choosing = true;
+                self.sign_in = None;
+                self.connected = None;
+                self.page = Page::Accounts;
+            }
             Message::DraftAccount(left, index) => {
                 let account = match index {
                     0 => String::new(),
@@ -510,16 +574,85 @@ impl MainWindow {
             }
             Message::CloseSignIn => {
                 self.sign_in = None;
+                self.choosing = false;
+                self.tell(&Command::CancelSignIn);
+                if self.return_to.take().is_some() {
+                    self.page = Page::Folders;
+                }
+            }
+            Message::AddAccount => {
+                self.connected = None;
+                self.choosing = true;
+            }
+            Message::BackToKinds => {
+                self.sign_in = None;
+                self.choosing = true;
                 self.tell(&Command::CancelSignIn);
             }
-            Message::SignInKind(name) => {
-                if let Some(form) = &mut self.sign_in
-                    && let Some(kind) = accounts::Kind::ALL.into_iter().find(|kind| kind.name() == name)
-                    && form.account.kind != kind
-                {
-                    *form = SignIn { account: accounts::Account { kind, ..Default::default() }, ..SignIn::default() };
+            Message::ChooseKind("local") => {
+                self.choosing = false;
+                match self.return_to.take() {
+                    Some(left) => {
+                        if let Some(place) = self.draft_place(left) {
+                            *place = Place::default();
+                        }
+                        self.choice_round += 1;
+                    }
+                    None => {
+                        self.draft = Some(SyncJob { id: crate::sync::unique(), ..SyncJob::default() });
+                    }
+                }
+                self.page = Page::Folders;
+            }
+            Message::ChooseKind(name) => {
+                if let Some(kind) = accounts::Kind::ALL.into_iter().find(|kind| kind.name() == name) {
+                    let mut account = accounts::Account { kind, ..Default::default() };
+                    // The same registration serves every account.
+                    if let Some(other) = self.state.accounts.iter().find(|other| other.kind == accounts::Kind::OneDrive)
+                        && kind == accounts::Kind::OneDrive
+                    {
+                        account.client_id.clone_from(&other.client_id);
+                        account.tenant.clone_from(&other.tenant);
+                    }
+                    self.sign_in = Some(SignIn { account, ..SignIn::default() });
+                    self.state.shares = None;
                     self.tell(&Command::CancelSignIn);
                 }
+            }
+            Message::FindShares => {
+                if let Some(form) = &self.sign_in {
+                    self.state.shares = None;
+                    self.tell(&Command::FindShares(Box::new(form.clone())));
+                }
+            }
+            Message::PickShare(share) => {
+                if let Some((server, _)) = &self.state.shares {
+                    let address = format!("{server}\\{share}");
+                    self.change_form(|form| form.account.server = address);
+                }
+            }
+            Message::UseNextcloud => {
+                if let Some(form) = &self.sign_in {
+                    let account = accounts::Account {
+                        kind: accounts::Kind::Nextcloud,
+                        server: form.account.server.clone(),
+                        any_certificate: form.account.any_certificate,
+                        ..Default::default()
+                    };
+                    self.sign_in = Some(SignIn { account, ..SignIn::default() });
+                    self.tell(&Command::CancelSignIn);
+                }
+            }
+            Message::ConnectedDone => self.connected = None,
+            Message::SyncWithAccount(id) => {
+                self.connected = None;
+                self.draft_error.clear();
+                self.draft = Some(SyncJob {
+                    id: crate::sync::unique(),
+                    right: Place { account: id, path: String::new() },
+                    ..SyncJob::default()
+                });
+                self.page = Page::Folders;
             }
             Message::SignInServer(text) => self.change_form(|form| form.account.server = text),
             Message::SignInUser(text) => self.change_form(|form| form.account.user = text),
@@ -557,6 +690,18 @@ impl MainWindow {
 
             Message::SetTransfers(count) => {
                 self.change(|settings| &mut settings.transfers, count.parse().unwrap_or(4));
+            }
+            Message::SetSyncsAtOnce(count) => {
+                self.change(|settings| &mut settings.syncs_at_once, count.parse().unwrap_or(3));
+            }
+            Message::SetSettle(seconds) => {
+                self.change(|settings| &mut settings.settle_seconds, seconds.parse().unwrap_or(5));
+            }
+            Message::SetServerCheck(minutes) => {
+                self.change(|settings| &mut settings.server_minutes, minutes.parse().unwrap_or(10));
+            }
+            Message::SetNotify(on) => {
+                self.change(|settings| &mut settings.notify, on);
             }
             Message::SettingsTabSelected(tab) => {
                 if self.settings_tab != tab {
@@ -769,12 +914,17 @@ impl Component for MainWindow {
             .as_ref()
             .filter(|_| wanted == "browse")
             .map(|(place, _)| (false, place.clone()));
+        let connected = (wanted == "connected")
+            .then(|| state.accounts.first().map(|account| account.id.clone()))
+            .flatten();
         Self {
             page: if tab.is_some() || matches!(wanted.as_str(), "picker" | "reset") {
                 Page::Settings
             } else {
                 page.unwrap_or(match wanted.as_str() {
-                    "newaccount" => Page::Accounts,
+                    "newaccount" | "addshare" | "addcloud" | "addmega" | "connected" => {
+                        Page::Accounts
+                    }
                     _ => Page::Folders,
                 })
             },
@@ -800,13 +950,34 @@ impl Component for MainWindow {
             deleting: false,
             approving,
             browsing,
-            sign_in: (wanted == "newaccount").then(|| SignIn {
+            sign_in: [
+                ("addshare", accounts::Kind::Share),
+                ("addcloud", accounts::Kind::Nextcloud),
+                ("addmega", accounts::Kind::Mega),
+            ]
+            .into_iter()
+            .find(|(name, _)| *name == wanted)
+            .map(|(_, kind)| SignIn {
                 account: accounts::Account {
-                    kind: accounts::Kind::OneDrive,
+                    kind,
+                    server: if kind == accounts::Kind::Share {
+                        r"\\nas\Photos".into()
+                    } else {
+                        String::new()
+                    },
+                    user: if kind == accounts::Kind::Mega {
+                        "alex@example.com".into()
+                    } else {
+                        String::new()
+                    },
                     ..Default::default()
                 },
                 ..SignIn::default()
             }),
+            choosing: wanted == "newaccount",
+            connected,
+            return_to: None,
+            choice_round: 0,
             removing: None,
             activity: if preview {
                 engine::read_activity()

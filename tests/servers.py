@@ -87,6 +87,8 @@ class Nextcloud(Base):
 
     def handle_it(self):
         base = f"http://127.0.0.1:{self.server.server_port}"
+        if self.path == "/status.php":
+            return self.answer(200, {"installed": True, "productname": "Nextcloud", "version": "30.0.0.0"})
         if self.path == "/index.php/login/v2":
             return self.answer(200, {"poll": {"token": "tok", "endpoint": base + "/login/v2/poll"}, "login": base + "/login/v2/flow/abc"})
         if self.path == "/login/v2/poll":

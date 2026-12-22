@@ -1,3 +1,8 @@
+## v1.0.1 - 2026-12-22
+- **Type:** patch
+- **Description:** Easier accounts (choose a service, find the shares of a server, add a sync right after signing in), a Sync tab in Settings, and notifications about problems.
+- **Notes:** New sync settings: syncs at once, wait after a change (5 seconds), and how often servers are checked.
+
 ## v1.0.0 - 2026-12-22
 - **Type:** major
 - **Description:** First version: two-way, mirror, and backup syncs between this PC, network shares, Nextcloud, WebDAV, OneDrive for Business, and MEGA.

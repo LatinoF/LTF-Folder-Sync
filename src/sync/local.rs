@@ -481,3 +481,99 @@ pub fn connect(share: &str, user: &str, password: &str) -> Result<()> {
         )),
     }
 }
+
+/// The shared folders of a server, like `\\\\server`, without the hidden ones.
+/// With a user name, Windows signs in to the server first.
+pub fn shares(server: &str, user: &str, password: &str) -> Result<Vec<String>> {
+    use windows_sys::Win32::NetworkManagement::NetManagement::{
+        MAX_PREFERRED_LENGTH, NetApiBufferFree,
+    };
+    use windows_sys::Win32::NetworkManagement::WNet::{
+        CONNECT_TEMPORARY, NETRESOURCEW, RESOURCETYPE_ANY, WNetAddConnection2W,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{NetShareEnum, SHARE_INFO_1, STYPE_DISKTREE};
+    let text = |value: &str| value.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    if server.trim_start_matches('\\').is_empty() {
+        return Err(Error::other("Enter the name of the server first"));
+    }
+    if !user.is_empty() {
+        let (mut name, user, secret) =
+            (text(&format!("{server}\\IPC$")), text(user), text(password));
+        let mut place: NETRESOURCEW = unsafe { std::mem::zeroed() };
+        place.dwType = RESOURCETYPE_ANY;
+        place.lpRemoteName = name.as_mut_ptr();
+        match unsafe {
+            WNetAddConnection2W(&place, secret.as_ptr(), user.as_ptr(), CONNECT_TEMPORARY)
+        } {
+            // Already connected, maybe as another user, which is tried below.
+            0 | 1219 => {}
+            5 | 86 | 1326 => return Err(Error::other("Wrong user name or password")),
+            53 | 67 => return Err(Error::other(format!("{server} was not found"))),
+            _ => {}
+        }
+    }
+    let name = text(server);
+    let mut buffer: *mut u8 = std::ptr::null_mut();
+    let (mut read, mut total) = (0u32, 0u32);
+    let result = unsafe {
+        NetShareEnum(
+            name.as_ptr(),
+            1,
+            &mut buffer,
+            MAX_PREFERRED_LENGTH,
+            &mut read,
+            &mut total,
+            std::ptr::null_mut(),
+        )
+    };
+    let mut found = Vec::new();
+    if result == 0 && !buffer.is_null() {
+        let infos =
+            unsafe { std::slice::from_raw_parts(buffer.cast::<SHARE_INFO_1>(), read as usize) };
+        for info in infos {
+            // The low bits tell the kind; special ones have more set.
+            if info.shi1_type == STYPE_DISKTREE && !info.shi1_netname.is_null() {
+                let name = unsafe { widestring(info.shi1_netname) };
+                if !name.ends_with('$') {
+                    found.push(name);
+                }
+            }
+        }
+    }
+    if !buffer.is_null() {
+        unsafe { NetApiBufferFree(buffer.cast()) };
+    }
+    match result {
+        0 => {
+            found.sort_by_key(|name| name.to_lowercase());
+            Ok(found)
+        }
+        5 => Err(Error::other(
+            "Enter a user name and password to see the shares",
+        )),
+        53 | 67 | 2114 => Err(Error::other(format!("{server} was not found"))),
+        code => Err(Error::other(
+            std::io::Error::from_raw_os_error(code as i32).to_string(),
+        )),
+    }
+}
+
+/// Text that Windows ends with a zero.
+unsafe fn widestring(text: *const u16) -> String {
+    let mut length = 0;
+    while unsafe { *text.add(length) } != 0 {
+        length += 1;
+    }
+    String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, length) })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_shares_of_a_server_are_listed() {
+        assert!(super::shares("", "", "").is_err());
+        // This PC may share nothing, but it answers.
+        let found = super::shares(r"\\localhost", "", "").unwrap();
+        assert!(found.iter().all(|name| !name.ends_with('$')));
+    }
+}

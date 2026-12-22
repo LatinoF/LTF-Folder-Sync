@@ -8,8 +8,9 @@ use windows_sys::Win32::{
     UI::{
         HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
         Shell::{
-            NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-            NOTIFYICONDATAW, Shell_NotifyIconW,
+            NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_RESPECT_QUIET_TIME,
+            NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIN_BALLOONUSERCLICK, NOTIFYICONDATAW,
+            Shell_NotifyIconW,
         },
         WindowsAndMessaging::*,
     },
@@ -99,6 +100,26 @@ pub fn remove(hwnd: HWND) {
     }
 }
 
+/// Shows a notification from the icon; a click on it opens the window.
+pub fn notify(hwnd: HWND, text: &str) {
+    let icon = SHOWN.get();
+    if icon == 0 {
+        return;
+    }
+    let mut data = icon_data(hwnd, icon);
+    data.uFlags = NIF_INFO;
+    data.dwInfoFlags = NIIF_WARNING | NIIF_RESPECT_QUIET_TIME;
+    let copy = |target: &mut [u16], text: &str| {
+        let room = target.len() - 1;
+        for (target, source) in target[..room].iter_mut().zip(text.encode_utf16()) {
+            *target = source;
+        }
+    };
+    copy(&mut data.szInfoTitle, crate::ui::APP_NAME);
+    copy(&mut data.szInfo, text);
+    unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
+}
+
 /// Message sent when the taskbar was created again.
 pub fn taskbar_created() -> u32 {
     static MESSAGE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
@@ -118,7 +139,7 @@ pub fn restore(hwnd: HWND) {
 /// What a `MESSAGE` asks for. Shows the menu after a right click.
 pub fn clicked(hwnd: HWND, lparam: LPARAM, paused: bool) -> Option<Event> {
     match lparam as u32 {
-        WM_LBUTTONUP => Some(Event::Open),
+        WM_LBUTTONUP | NIN_BALLOONUSERCLICK => Some(Event::Open),
         WM_RBUTTONUP => menu(hwnd, paused),
         _ => None,
     }

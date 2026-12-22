@@ -37,6 +37,26 @@ impl Kind {
     }
 }
 
+/// Told when a WebDAV address belongs to Nextcloud, which signs in better.
+pub const NEXTCLOUD_FOUND: &str = "This is a Nextcloud server: sign in with Nextcloud instead";
+
+/// A share as Windows wants it, from what the user typed, such as
+/// `server/share` or `smb://server/share`.
+pub fn share_address(text: &str) -> String {
+    let text = text.trim();
+    let text = match text.get(..6) {
+        Some(start) if start.eq_ignore_ascii_case("smb://") => &text[6..],
+        _ => text,
+    };
+    let text = text.replace('/', "\\");
+    let text = text.trim_matches('\\');
+    if text.is_empty() {
+        String::new()
+    } else {
+        format!("\\\\{text}")
+    }
+}
+
 /// What the window may know about an account.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -213,11 +233,7 @@ pub fn sign_in(form: SignIn, control: &Control) -> Result<()> {
     let mut path_name = String::new();
     let secret = match account.kind {
         Kind::Share => {
-            account.server = account
-                .server
-                .replace('/', "\\")
-                .trim_end_matches('\\')
-                .to_owned();
+            account.server = share_address(&account.server);
             let parts = account
                 .server
                 .strip_prefix(r"\\")
@@ -239,14 +255,23 @@ pub fn sign_in(form: SignIn, control: &Control) -> Result<()> {
         }
         Kind::WebDav => {
             account.server = webdav::address(&account.server)?;
-            webdav::WebDav::new(
+            let tried = webdav::WebDav::new(
                 &account.server,
                 &account.user,
                 &password,
                 account.any_certificate,
                 "",
-            )?
-            .folders("")?;
+            )
+            .and_then(|server| server.folders(""));
+            if let Err(error) = tried {
+                return Err(
+                    if webdav::is_nextcloud(&account.server, account.any_certificate) {
+                        Error::other(NEXTCLOUD_FOUND)
+                    } else {
+                        error
+                    },
+                );
+            }
             password
         }
         Kind::OneDrive => {
@@ -399,6 +424,20 @@ mod tests {
         );
         std::fs::write(&file, "broken").unwrap();
         assert!(read(&file).is_err());
+    }
+
+    #[test]
+    fn shares_are_understood_however_they_are_written() {
+        for text in [
+            r"\\nas\media",
+            "nas/media",
+            "//nas/media/",
+            "SMB://nas/media",
+            r" nas\media\ ",
+        ] {
+            assert_eq!(share_address(text), r"\\nas\media");
+        }
+        assert_eq!(share_address(""), "");
     }
 
     #[test]

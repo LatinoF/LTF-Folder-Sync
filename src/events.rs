@@ -21,6 +21,8 @@ pub enum AppEvent {
     Synced(String, crate::sync::run::Outcome),
     SignedIn(crate::sync::Result<()>),
     Folders(crate::settings::Place, Result<Vec<String>, String>),
+    /// The shared folders of a server.
+    Shares(String, Result<Vec<String>, String>),
     /// The process of the window ended, by its handle.
     WindowEnded(isize),
     Timer(usize),

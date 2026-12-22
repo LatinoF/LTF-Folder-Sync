@@ -74,6 +74,14 @@ pub struct AppSettings {
     pub jobs: Vec<SyncJob>,
     /// Files that one sync copies at the same time.
     pub transfers: u32,
+    /// Syncs that run at the same time.
+    pub syncs_at_once: u32,
+    /// Seconds to wait after a change before a sync on every change.
+    pub settle_seconds: u32,
+    /// Minutes between two looks at servers, which do not report changes.
+    pub server_minutes: u32,
+    /// Shows a notification when a sync fails or waits for the user.
+    pub notify: bool,
     /// Only when Windows starts the app.
     pub start_minimized: bool,
     pub minimize_to_tray: bool,
@@ -96,6 +104,10 @@ impl Default for AppSettings {
         Self {
             jobs: Vec::new(),
             transfers: 4,
+            syncs_at_once: 3,
+            settle_seconds: 5,
+            server_minutes: 10,
+            notify: true,
             start_minimized: true,
             minimize_to_tray: true,
             close_to_tray: true,

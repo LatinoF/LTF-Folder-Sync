@@ -37,6 +37,8 @@ pub enum Command {
     SignIn(Box<SignIn>),
     CancelSignIn,
     RemoveAccount(String),
+    /// Asks for the shared folders of the server of a share.
+    FindShares(Box<SignIn>),
     /// Asks for the folders in a folder of an account.
     Browse(Place),
     CheckUpdate,
@@ -46,6 +48,7 @@ pub enum Command {
 
 /// From the background to the window, after every change.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct State {
     /// By the id of the sync.
     pub statuses: HashMap<String, Status>,
@@ -60,6 +63,8 @@ pub struct State {
     pub signed_in: u64,
     /// The answer to `Browse`, or why there is none.
     pub folders: Option<(Place, Result<Vec<String>, String>)>,
+    /// The answer to `FindShares`: the server, and its shares.
+    pub shares: Option<(String, Result<Vec<String>, String>)>,
     /// Version of the update that can be installed.
     pub update: Option<String>,
     /// A check or a download of an update is running.

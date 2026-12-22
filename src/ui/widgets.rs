@@ -200,6 +200,31 @@ pub fn tab_bar(
     // Equally wide tabs instead of ones that follow the length of their names.
     equal: bool,
 ) -> View {
+    tab_bar_sized(
+        ctx,
+        tabs,
+        selected,
+        width,
+        message,
+        dark,
+        equal,
+        Some(BAR_CONTENT),
+    )
+}
+
+/// A `tab_bar` with tabs of the given height, or as high as what is next to it.
+#[allow(clippy::too_many_arguments)]
+pub fn tab_bar_sized(
+    ctx: &Ctx,
+    tabs: &[Tab],
+    selected: &str,
+    width: f64,
+    message: fn(&'static str) -> Message,
+    dark: bool,
+    // Equally wide tabs instead of ones that follow the length of their names.
+    equal: bool,
+    height: Option<f64>,
+) -> View {
     const SYMBOL: f64 = 16.0;
     const GAP: f64 = 7.0;
     // Least free space at each side of a tab's content, with the button border.
@@ -252,7 +277,9 @@ pub fn tab_bar(
                 if active { ", selected" } else { "" }
             ))
             .min_width(0.0)
-            .height(BAR_CONTENT)
+            .min_height(0.0)
+            .height(height)
+            .vertical_alignment(VerticalAlignment::Stretch)
             .horizontal_alignment(HorizontalAlignment::Stretch)
             .horizontal_content_alignment(HorizontalAlignment::Stretch)
             .on_click(ctx.message(message(id)))

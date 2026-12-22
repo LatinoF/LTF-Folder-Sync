@@ -456,7 +456,7 @@ impl MainWindow {
             id @ ("table" | "tiles") => id,
             _ => "rows",
         };
-        Border::new().width(WIDTH).content(tab_bar(
+        Border::new().width(WIDTH).content(tab_bar_sized(
             ctx,
             &tabs,
             selected,
@@ -464,6 +464,7 @@ impl MainWindow {
             Message::SetFoldersLayout,
             self.is_dark,
             true,
+            None,
         ))
     }
 

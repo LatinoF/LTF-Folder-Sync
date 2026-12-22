@@ -36,6 +36,16 @@ with Desktop(data, LTF_START_PAGE="folders") as desktop:
             control = element.GetCurrentPattern(pattern).QueryInterface(kind)
             control.Invoke() if pattern == uia.UIA_InvokePatternId else control.Toggle()
 
+    def middle_and_height(name):
+        area = find(name).CurrentBoundingRectangle
+        return (area.top + area.bottom) / 2, area.bottom - area.top
+
+    # The frame of the bar is 4 units on each side of its tabs.
+    frame = 8 * ctypes.windll.user32.GetDpiForWindow(window) / 96
+    wait("found Show as table", lambda: find("Show as table") or find("Show as table, selected"))
+    (bar, tabs), (line, button) = middle_and_height("Show as tiles"), middle_and_height("Sync all")
+    wait("the layout bar is as high as the buttons", lambda: abs(tabs + frame - button) <= 1 and abs(bar - line) <= 1, 1)
+
     first = settings()["jobs"][0]
     for layout in ("Table", "Tiles", "Rows", "Tiles", "Table", "Rows"):
         if not find(f"Show as {layout.lower()}, selected"):

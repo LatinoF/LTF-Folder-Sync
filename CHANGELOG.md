@@ -1,3 +1,7 @@
+## v1.0.7 - 2026-12-22
+- **Type:** patch
+- **Description:** The layout selector on the Folders page is as high as the buttons next to it, and the app has its own icon.
+
 ## v1.0.6 - 2026-12-22
 - **Type:** patch
 - **Description:** The Folders page shows the syncs as a table, tiles, or rows, chosen with the buttons at the top; every sync has the same size and columns in each.

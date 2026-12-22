@@ -1,3 +1,7 @@
+## v1.0.8 - 2026-12-22
+- **Type:** patch
+- **Description:** The layout selector on the Folders page is drawn like the buttons next to it: same visible height, color, border, and corners.
+
 ## v1.0.7 - 2026-12-22
 - **Type:** patch
 - **Description:** The layout selector on the Folders page is as high as the buttons next to it, and the app has its own icon.

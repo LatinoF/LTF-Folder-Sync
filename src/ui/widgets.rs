@@ -299,10 +299,18 @@ pub fn tab_bar_sized(
             },
         )
     });
-    bar_frame(
-        BAR_INSET,
-        Grid::new().columns(columns).keyed_children(cells),
-    )
+    let tabs = Grid::new().columns(columns).keyed_children(cells);
+    if height.is_some() {
+        return bar_frame(BAR_INSET, tabs);
+    }
+    // Drawn like the buttons it stands next to.
+    Border::new()
+        .background(ThemeBrush::ControlFill)
+        .border_brush(ThemeBrush::ControlStroke)
+        .border_thickness(1.0)
+        .corner_radius(4.0)
+        .padding(BAR_INSET)
+        .content(tabs)
 }
 
 pub fn stack_spaced(spacing: f64, items: Vec<View>) -> View {

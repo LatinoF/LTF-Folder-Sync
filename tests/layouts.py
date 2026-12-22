@@ -1,9 +1,11 @@
 """Switches between the layouts of the Folders page while it is open, on a hidden
 desktop, and uses the switches and buttons in each.
 
-    uv run --with comtypes tests/layouts.py <debug exe> <skill scripts> <demo data>
+    uv run --with comtypes --with pillow tests/layouts.py <debug exe> <skill scripts> <demo data>
 """
-import ctypes, json, pathlib, shutil, sys, tempfile
+import ctypes, ctypes.wintypes, json, pathlib, shutil, sys, tempfile, time
+
+from PIL import Image
 
 sys.path.insert(0, sys.argv[2])
 from hidden import Desktop, wait
@@ -36,15 +38,24 @@ with Desktop(data, LTF_START_PAGE="folders") as desktop:
             control = element.GetCurrentPattern(pattern).QueryInterface(kind)
             control.Invoke() if pattern == uia.UIA_InvokePatternId else control.Toggle()
 
-    def middle_and_height(name):
-        area = find(name).CurrentBoundingRectangle
-        return (area.top + area.bottom) / 2, area.bottom - area.top
+    # Sizes are not enough: a border too faint to see makes the bar look lower.
+    def drawn(image, name, inside):
+        """First and last row that stand out from the page, left of the content."""
+        area, origin = find(name).CurrentBoundingRectangle, ctypes.wintypes.RECT()
+        ctypes.windll.user32.GetWindowRect(ctypes.c_void_p(window), ctypes.byref(origin))
+        x, top, bottom = area.left - origin.left + inside, area.top - origin.top - 20, area.bottom - origin.top + 20
+        column = [image.getpixel((x, y)) for y in range(top, bottom)]
+        rows = [top + y for y, color in enumerate(column) if max(abs(a - b) for a, b in zip(color, column[0])) > 5]
+        return rows[0], rows[-1]
 
-    # The frame of the bar is 4 units on each side of its tabs.
-    frame = 8 * ctypes.windll.user32.GetDpiForWindow(window) / 96
     wait("found Show as table", lambda: find("Show as table") or find("Show as table, selected"))
-    (bar, tabs), (line, button) = middle_and_height("Show as tiles"), middle_and_height("Sync all")
-    wait("the layout bar is as high as the buttons", lambda: abs(tabs + frame - button) <= 1 and abs(bar - line) <= 1, 1)
+    time.sleep(2)
+    shot = data / "page.png"
+    desktop.shot(window, shot)
+    with Image.open(shot) as file:
+        image = file.convert("RGB")
+    bar, button = drawn(image, "Show as table", 8), drawn(image, "Sync all", 14)
+    wait(f"the layout bar {bar} is drawn as high as the buttons {button}", lambda: bar == button, 1)
 
     first = settings()["jobs"][0]
     for layout in ("Table", "Tiles", "Rows", "Tiles", "Table", "Rows"):

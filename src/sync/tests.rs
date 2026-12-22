@@ -643,8 +643,14 @@ fn nextcloud_server() {
     .unwrap();
     assert!(opened.lock().unwrap().contains("/login/v2/flow/"));
     // Found from one of its own addresses, and told apart from WebDAV.
-    assert!(webdav::is_nextcloud(&format!("{url}/remote.php/dav/files/user"), false));
-    assert!(!webdav::is_nextcloud(&std::env::var("TEST_WEBDAV").unwrap(), false));
+    assert!(webdav::is_nextcloud(
+        &format!("{url}/remote.php/dav/files/user"),
+        false
+    ));
+    assert!(!webdav::is_nextcloud(
+        &std::env::var("TEST_WEBDAV").unwrap(),
+        false
+    ));
     assert_eq!(
         (login.id.as_str(), login.user.as_str()),
         ("user", "me@example.com")

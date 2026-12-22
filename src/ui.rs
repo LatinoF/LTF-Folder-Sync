@@ -98,6 +98,8 @@ pub enum Message {
     StatusExpired(u64),
 
     StartSync(String),
+    /// Turns a sync on or off.
+    ToggleSync(String, bool),
     StopSync(String),
     SyncAll,
     Pause(bool),
@@ -466,6 +468,14 @@ impl MainWindow {
             }
 
             Message::StartSync(id) => self.tell(&Command::Sync(id)),
+            Message::ToggleSync(id, on) => {
+                if let Some(job) = self.settings.jobs.iter_mut().find(|job| job.id == id)
+                    && job.enabled != on
+                {
+                    job.enabled = on;
+                    self.save_settings();
+                }
+            }
             Message::StopSync(id) => self.tell(&Command::Stop(id)),
             Message::SyncAll => self.tell(&Command::SyncAll),
             Message::Pause(paused) => self.tell(&Command::Pause(paused)),

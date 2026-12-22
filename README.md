@@ -24,7 +24,7 @@
 - **Three kinds of sync**: two-way, mirror (the second folder becomes an exact copy), and backup (copies, never deletes).
 - **Many places**: folders on this PC, network drives, shared folders on a NAS or another PC, Nextcloud, any WebDAV server, OneDrive for work or school, and MEGA.
 - **Easy accounts**: pick a service, sign in, and add a sync right away. It lists the shares of a server, and spots a Nextcloud server entered as WebDAV.
-- **When you want**: on every change, every few minutes to once a day, or only by hand. It goes on in the tray when the window is closed.
+- **When you want**: on every change, every few minutes to once a day, or only by hand. Each sync can be turned off with its switch. It goes on in the tray, whose icon turns while a sync runs.
 - **Nothing lost by mistake**: a change wins over a deletion, a file changed on both sides is kept twice, a folder that is not there is never taken as "everything was deleted", and unusually many deletions wait for you to agree. Files deleted or replaced on this PC or on a share are kept for 30 days.
 - **Activity**: what was copied, deleted, or could not be synced, with a separate list of problems, and a notification when a sync fails or waits for you.
 - **Tunable**: files and syncs at once, how long to wait after a change, and how often servers are checked.
@@ -69,4 +69,4 @@ This needs Rust with the `x86_64-pc-windows-msvc` target, Visual C++ Build Tools
 
 ## License
 
-[MIT](LICENSE). Bundled fonts and icons keep their own licenses, listed in [`assets/licenses`](assets/licenses). The vendored `windows-reactor` crate is under MIT or Apache 2.0, and the vendored `mega` crate is under MIT or Apache 2.0, with the changes listed in [`vendor/mega/LTF-CHANGES.md`](vendor/mega/LTF-CHANGES.md).
+[MIT](LICENSE). Bundled fonts, icons, and service logos keep their own licenses, listed in [`assets/licenses`](assets/licenses). The vendored `windows-reactor` crate is under MIT or Apache 2.0, and the vendored `mega` crate is under MIT or Apache 2.0, with the changes listed in [`vendor/mega/LTF-CHANGES.md`](vendor/mega/LTF-CHANGES.md).

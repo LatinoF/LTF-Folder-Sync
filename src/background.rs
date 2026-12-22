@@ -33,6 +33,8 @@ const ALONE_TIMER: usize = 4;
 const SYNC_TIMER: usize = 5;
 /// Shows how far the running ones are.
 const PROGRESS_TIMER: usize = 6;
+/// Turns the tray icon while a sync runs.
+const SPIN_TIMER: usize = 7;
 
 struct Background {
     hwnd: HWND,
@@ -48,6 +50,8 @@ struct Background {
     engine: Engine,
     /// The sign-in that waits for the browser.
     signing_in: Option<Arc<Control>>,
+    /// The frame of the turning tray icon, while it turns.
+    frame: Option<usize>,
 }
 
 thread_local! {
@@ -94,6 +98,7 @@ pub fn run(by_windows: bool) {
         update: None,
         engine,
         signing_in: None,
+        frame: None,
     };
     background.state.accounts = accounts::list();
     background.show_tray();
@@ -275,6 +280,7 @@ impl Background {
                 match id {
                     TRAY_TIMER => self.show_tray(),
                     SYNC_TIMER => self.schedule(),
+                    SPIN_TIMER => self.spin(),
                     PROGRESS_TIMER => {
                         self.engine.progress();
                         self.show_syncs();
@@ -397,7 +403,24 @@ impl Background {
         self.show_syncs();
     }
 
+    /// Turns the tray icon one step while a sync runs, and stops after.
+    fn spin(&mut self) {
+        if self.engine.is_busy() {
+            let frame = self
+                .frame
+                .map_or(0, |frame| (frame + 1) % tray::FRAME_COUNT);
+            self.frame = Some(frame);
+            tray::spin(self.hwnd, Some(frame));
+            unsafe { SetTimer(self.hwnd, SPIN_TIMER, 120, None) };
+        } else if self.frame.take().is_some() {
+            tray::spin(self.hwnd, None);
+        }
+    }
+
     fn show_syncs(&mut self) {
+        if self.engine.is_busy() && self.frame.is_none() {
+            self.spin();
+        }
         if self.engine.is_busy() {
             // Slower when nobody looks.
             let pause = if self.window_open() { 500 } else { 5000 };

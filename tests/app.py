@@ -19,6 +19,7 @@ place = lambda path: {"account": "", "path": str(path)}
     {"id": "live", "name": "Live", "mode": "two_way", "left": place(a), "right": place(b), "when": "change"},
     {"id": "mirror", "name": "Mirror", "mode": "mirror", "left": place(c), "right": place(d), "when": "60"},
     {"id": "hand", "name": "Hand", "mode": "backup", "left": place(a), "right": place(root / "e"), "when": "manual"},
+    {"id": "off", "name": "Off", "mode": "backup", "left": place(a), "right": place(root / "g"), "when": "change", "enabled": False},
     {"id": "gone", "name": "Gone", "mode": "backup", "left": place(root / "none"), "right": place(root / "f"), "when": "5"},
 ]}))
 
@@ -45,6 +46,7 @@ with Desktop(data, LTF_HIDDEN_TEST="1") as desktop:
     (a / "sub/one.txt").unlink()
     wait("a deletion arrives on the right", lambda: not (b / "sub/one.txt").exists(), 20)
     wait("one by hand did not run", lambda: status("hand") is None and not (root / "e").exists())
+    wait("one that is off did not run", lambda: status("off") is None and not (root / "g").exists())
     wait("nothing was deleted without asking", lambda: (d / "old.txt").exists())
     desktop.post(window, CLOSE)
     wait("window closed", lambda: not desktop.window())

@@ -28,6 +28,51 @@ pub enum Event {
 thread_local! {
     /// The icon on screen, 0 without one.
     static SHOWN: Cell<isize> = const { Cell::new(0) };
+    /// The frames of the turning icon, loaded the first time.
+    static FRAMES: std::cell::RefCell<Vec<isize>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Frames of the icon shown while a sync runs, see build.rs.
+pub const FRAME_COUNT: usize = 8;
+const FIRST_FRAME: usize = 101;
+
+fn load_icon(hwnd: HWND, id: usize) -> isize {
+    unsafe {
+        // In the size of the taskbar.
+        let size = GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForWindow(hwnd).max(96));
+        LoadImageW(
+            GetModuleHandleW(std::ptr::null()),
+            id as _,
+            IMAGE_ICON,
+            size,
+            size,
+            LR_DEFAULTCOLOR,
+        ) as isize
+    }
+}
+
+/// Shows a frame of the turning icon, or the app's icon again without one.
+pub fn spin(hwnd: HWND, frame: Option<usize>) {
+    let icon = SHOWN.get();
+    if icon == 0 {
+        return;
+    }
+    let shown = match frame {
+        Some(frame) => FRAMES.with_borrow_mut(|frames| {
+            if frames.is_empty() {
+                frames.extend((0..FRAME_COUNT).map(|index| load_icon(hwnd, FIRST_FRAME + index)));
+            }
+            frames
+                .get(frame % FRAME_COUNT)
+                .copied()
+                .filter(|frame| *frame != 0)
+                .unwrap_or(icon)
+        }),
+        None => icon,
+    };
+    let mut data = icon_data(hwnd, shown);
+    data.uFlags = NIF_ICON;
+    unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
 }
 
 /// Sent by the icon to its window.
@@ -91,6 +136,11 @@ pub fn show(hwnd: HWND) -> bool {
 
 /// Removes the icon, before the app ends.
 pub fn remove(hwnd: HWND) {
+    FRAMES.with_borrow_mut(|frames| {
+        for frame in frames.drain(..).filter(|frame| *frame != 0) {
+            unsafe { DestroyIcon(frame as _) };
+        }
+    });
     let icon = SHOWN.replace(0);
     if icon != 0 {
         unsafe {
@@ -191,5 +241,15 @@ fn menu(hwnd: HWND, paused: bool) -> Option<Event> {
         PAUSE_COMMAND => Some(Event::Pause),
         EXIT_COMMAND => Some(Event::Exit),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_frame_of_the_turning_icon_is_built_in() {
+        for frame in 0..super::FRAME_COUNT {
+            assert_ne!(super::load_icon(std::ptr::null_mut(), super::FIRST_FRAME + frame), 0);
+        }
     }
 }

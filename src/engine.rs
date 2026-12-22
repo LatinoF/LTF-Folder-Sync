@@ -200,6 +200,11 @@ impl Engine {
                     self.statuses.remove(&old.id);
                     self.watchers.remove(&old.id);
                 }
+                Some(new) if !new.enabled && old.enabled => {
+                    let id = new.id.clone();
+                    self.stop(&id);
+                    self.changed.remove(&id);
+                }
                 Some(_) => {}
             }
         }
@@ -236,7 +241,12 @@ impl Engine {
     }
 
     pub fn request_all(&mut self) {
-        let ids: Vec<String> = self.jobs.iter().map(|job| job.id.clone()).collect();
+        let ids: Vec<String> = self
+            .jobs
+            .iter()
+            .filter(|job| job.enabled)
+            .map(|job| job.id.clone())
+            .collect();
         ids.iter().for_each(|id| self.request(id));
     }
 
@@ -307,7 +317,7 @@ impl Engine {
             for job in self
                 .jobs
                 .iter()
-                .filter(|job| !self.running.contains_key(&job.id))
+                .filter(|job| job.enabled && !self.running.contains_key(&job.id))
             {
                 let status = self.statuses.get(&job.id);
                 // It would only ask the same thing again.
@@ -343,7 +353,7 @@ impl Engine {
         let wanted: Vec<(String, Vec<PathBuf>)> = self
             .jobs
             .iter()
-            .filter(|job| job.when == "change" && !self.paused)
+            .filter(|job| job.enabled && job.when == "change" && !self.paused)
             .map(|job| {
                 let places = [
                     Some(&job.left),

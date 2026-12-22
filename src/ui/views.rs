@@ -139,52 +139,43 @@ impl MainWindow {
                     options: &[(&'static str, &'static str)],
                     value: u32,
                     message: fn(&'static str) -> Message| {
-            // The control below its words, which need the room.
-            card(stack_spaced(
-                10.0,
-                vec![
-                    stack_spaced(2.0, vec![middle(name).into(), dim(note)]),
-                    Border::new()
-                        .horizontal_alignment(HorizontalAlignment::Left)
-                        .content(choice(
-                            ctx,
-                            name,
-                            options,
-                            &value.to_string(),
-                            true,
-                            message,
-                        )),
-                ],
-            ))
+            setting_with_note(
+                name,
+                note,
+                choice(ctx, name, options, &value.to_string(), true, message),
+            )
         };
+        // Two columns only where the longest name fits next to its list.
+        let needed = (layout::text_width(200.0) + CONTROL_WIDTH + 80.0) * 2.0 + CARD_GAP;
+        let most = if self.content_width() < needed { 1 } else { 2 };
         columns(
             self.content_width(),
-            2,
+            most,
             vec![
                 pick(
                     "Files at once",
-                    "Copied at the same time by one sync",
+                    "Copied at once by each sync",
                     &TRANSFERS,
                     settings.transfers,
                     Message::SetTransfers,
                 ),
                 pick(
                     "Syncs at once",
-                    "The others wait for their turn",
+                    "The others wait their turn",
                     &SYNCS,
                     settings.syncs_at_once,
                     Message::SetSyncsAtOnce,
                 ),
                 pick(
                     "Wait after a change",
-                    "For syncs on every change, so programs can finish saving",
+                    "Before syncs on every change",
                     &SETTLE,
                     settings.settle_seconds,
                     Message::SetSettle,
                 ),
                 pick(
                     "Look for changes on servers",
-                    "Servers do not report their changes to syncs on every change",
+                    "Servers do not report changes",
                     &SERVERS,
                     settings.server_minutes,
                     Message::SetServerCheck,

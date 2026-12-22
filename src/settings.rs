@@ -39,6 +39,8 @@ pub struct Place {
 pub struct SyncJob {
     pub id: String,
     pub name: String,
+    /// Runs by itself. One that is off only runs when the user asks.
+    pub enabled: bool,
     pub mode: Mode,
     pub left: Place,
     pub right: Place,
@@ -56,6 +58,7 @@ impl Default for SyncJob {
         Self {
             id: String::new(),
             name: String::new(),
+            enabled: true,
             mode: Mode::TwoWay,
             left: Place::default(),
             right: Place::default(),

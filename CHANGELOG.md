@@ -1,3 +1,7 @@
+## v1.0.2 - 2026-12-22
+- **Type:** patch
+- **Description:** Each sync can be turned off, the tray icon turns while a sync runs, services show their logos, and the Sync settings have their lists next to their names.
+
 ## v1.0.1 - 2026-12-22
 - **Type:** patch
 - **Description:** Easier accounts (choose a service, find the shares of a server, add a sync right after signing in), a Sync tab in Settings, and notifications about problems.

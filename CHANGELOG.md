@@ -1,3 +1,8 @@
+## v1.0.9 - 2026-12-22
+- **Type:** patch
+- **Description:** The buttons of the layout selector on the Folders page are square.
+- **Notes:** The buttons at the top of the page have the same height in every font.
+
 ## v1.0.8 - 2026-12-22
 - **Type:** patch
 - **Description:** The layout selector on the Folders page is drawn like the buttons next to it: same visible height, color, border, and corners.

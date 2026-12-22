@@ -57,11 +57,28 @@ with Desktop(data, LTF_START_PAGE="folders") as desktop:
     bar, button = drawn(image, "Show as table", 8), drawn(image, "Sync all", 14)
     wait(f"the layout bar {bar} is drawn as high as the buttons {button}", lambda: bar == button, 1)
 
+    def selected_tab():
+        """Width and height of the tab filled with the accent color."""
+        time.sleep(0.5)
+        desktop.shot(window, shot)
+        with Image.open(shot) as file:
+            image = file.convert("RGB")
+        left, right = (find(name).CurrentBoundingRectangle for name in ("Add sync", "Sync all"))
+        points = [
+            (x, y)
+            for x in range(left.right + 20, right.left)
+            for y in range(right.top, right.bottom)
+            if (color := image.getpixel((x, y)))[2] - color[0] > 60
+        ]
+        return tuple(max(p[i] for p in points) - min(p[i] for p in points) + 1 for i in (0, 1))
+
     first = settings()["jobs"][0]
     for layout in ("Table", "Tiles", "Rows", "Tiles", "Table", "Rows"):
         if not find(f"Show as {layout.lower()}, selected"):
             use(f"Show as {layout.lower()}")
         wait(f"{layout} saved", lambda: settings().get("folders_layout") == layout.lower())
+        size = selected_tab()
+        wait(f"{layout}: the selected tab is square {size}", lambda: size[0] == size[1], 1)
         for on in (False, True):
             use(f"{first['name']} on", uia.UIA_TogglePatternId, uia.IUIAutomationTogglePattern)
             wait(f"{layout}: switch {'on' if on else 'off'}", lambda: settings()["jobs"][0]["enabled"] == on)

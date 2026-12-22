@@ -49,7 +49,28 @@ pub fn command(
     enabled: bool,
     msg: Message,
 ) -> View {
+    command_sized(ctx, icon, label, style, enabled, None, msg)
+}
+
+/// Height of the buttons at the top of a page, the same in every font.
+pub const TOOL_HEIGHT: f64 = 32.0;
+
+/// Button at the top of a page, as high as a bar of `TOOL_TAB` tabs.
+pub fn tool(ctx: &Ctx, icon: Icon, label: &str, style: Option<ButtonStyle>, msg: Message) -> View {
+    command_sized(ctx, icon, label, style, true, Some(TOOL_HEIGHT), msg)
+}
+
+fn command_sized(
+    ctx: &Ctx,
+    icon: Icon,
+    label: &str,
+    style: Option<ButtonStyle>,
+    enabled: bool,
+    height: Option<f64>,
+    msg: Message,
+) -> View {
     Button::new()
+        .height(height)
         .style(style)
         .is_enabled(enabled)
         .automation_name(label)
@@ -208,11 +229,19 @@ pub fn tab_bar(
         message,
         dark,
         equal,
-        Some(BAR_CONTENT),
+        BAR_CONTENT,
     )
 }
 
-/// A `tab_bar` with tabs of the given height, or as high as what is next to it.
+/// Height, and width, of the square tabs of a bar beside `tool` buttons.
+pub const TOOL_TAB: f64 = TOOL_HEIGHT - (BAR_INSET + 1.0) * 2.0;
+
+/// Width of such a bar.
+pub const fn tool_bar_width(tabs: usize) -> f64 {
+    TOOL_TAB * tabs as f64 + (BAR_INSET + 1.0) * 2.0
+}
+
+/// A `tab_bar` with tabs of the given height.
 #[allow(clippy::too_many_arguments)]
 pub fn tab_bar_sized(
     ctx: &Ctx,
@@ -223,7 +252,7 @@ pub fn tab_bar_sized(
     dark: bool,
     // Equally wide tabs instead of ones that follow the length of their names.
     equal: bool,
-    height: Option<f64>,
+    height: f64,
 ) -> View {
     const SYMBOL: f64 = 16.0;
     const GAP: f64 = 7.0;
@@ -300,7 +329,7 @@ pub fn tab_bar_sized(
         )
     });
     let tabs = Grid::new().columns(columns).keyed_children(cells);
-    if height.is_some() {
+    if height != TOOL_TAB {
         return bar_frame(BAR_INSET, tabs);
     }
     // Drawn like the buttons it stands next to.

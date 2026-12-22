@@ -368,12 +368,11 @@ impl MainWindow {
         }
         let jobs = &self.settings.jobs;
         let mut parts = vec![page_header("Folders", &self.status)];
-        let add = command(
+        let add = tool(
             ctx,
             Icon::Add,
             "Add sync",
             accent_if(true),
-            true,
             Message::EditSync(None),
         );
         parts.push(if jobs.is_empty() {
@@ -390,8 +389,8 @@ impl MainWindow {
                     8.0,
                     vec![
                         self.layout_bar(ctx),
-                        button(ctx, Icon::Refresh, "Sync all", Message::SyncAll),
-                        button(ctx, icon, text, Message::Pause(!self.state.paused)),
+                        tool(ctx, Icon::Refresh, "Sync all", None, Message::SyncAll),
+                        tool(ctx, icon, text, None, Message::Pause(!self.state.paused)),
                     ],
                 ),
             )
@@ -438,7 +437,7 @@ impl MainWindow {
 
     /// Chooses how the syncs are shown.
     fn layout_bar(&self, ctx: &Ctx) -> View {
-        const WIDTH: f64 = 116.0;
+        const WIDTH: f64 = tool_bar_width(3);
         let tabs = [
             ("table", "Table", Icon::Table),
             ("tiles", "Tiles", Icon::Tiles),
@@ -464,7 +463,7 @@ impl MainWindow {
             Message::SetFoldersLayout,
             self.is_dark,
             true,
-            None,
+            TOOL_TAB,
         ))
     }
 

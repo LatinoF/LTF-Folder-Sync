@@ -72,6 +72,13 @@ fn bar_frame(inset: f64, content: impl Into<View>) -> View {
         .content(content)
 }
 
+impl Icon {
+    /// The icon in a color of its own, or in that of the text.
+    pub fn tinted(self, color: Option<Color>, size: f64) -> View {
+        icon_box(size, self.build(color))
+    }
+}
+
 pub fn small_icon(icon: Icon) -> View {
     sized_icon(icon, 16.0)
 }
@@ -148,7 +155,7 @@ pub fn cell(column: i32, content: impl Into<View>) -> View {
         .content(content)
 }
 
-fn surface(padding: Thickness, content: View) -> View {
+pub fn surface(padding: Thickness, content: View) -> View {
     Border::new()
         .background(ThemeBrush::CardBackground)
         .border_brush(ThemeBrush::CardStroke)

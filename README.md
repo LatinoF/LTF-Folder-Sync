@@ -25,6 +25,7 @@
 - **Many places**: folders on this PC, network drives, shared folders on a NAS or another PC, Nextcloud, any WebDAV server, OneDrive (personal, work, or school), and MEGA.
 - **Easy accounts**: pick a service, sign in, and add a sync right away. It lists the shares of a server, and spots a Nextcloud server entered as WebDAV.
 - **When you want**: on every change, every few minutes to once a day, or only by hand. Each sync can be turned off with its switch. It goes on in the tray, where the sync arrows turn while a sync runs.
+- **Your view**: show the syncs as a table, tiles, or rows, with the buttons at the top of the page.
 - **Nothing lost by mistake**: a change wins over a deletion, a file changed on both sides is kept twice, a folder that is not there is never taken as "everything was deleted", and unusually many deletions wait for you to agree. Files deleted or replaced on this PC or on a share are kept for 30 days.
 - **Activity**: what was copied, deleted, or could not be synced, with a separate list of problems, and a notification when a sync fails or waits for you.
 - **Tunable**: files and syncs at once, how long to wait after a change, and how often servers are checked.

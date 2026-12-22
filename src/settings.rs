@@ -99,6 +99,8 @@ pub struct AppSettings {
     pub icon_pack: String,
     /// "filled" or "outline".
     pub icon_type: String,
+    /// How the syncs are shown: "table", "tiles", or "rows".
+    pub folders_layout: String,
     pub font: String,
 }
 
@@ -120,6 +122,7 @@ impl Default for AppSettings {
             accent_color: "#2878D8".into(),
             icon_pack: "tabler".into(),
             icon_type: "filled".into(),
+            folders_layout: "rows".into(),
             font: crate::fonts::DEFAULT.into(),
         }
     }

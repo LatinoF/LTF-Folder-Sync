@@ -61,7 +61,7 @@ impl Icon {
         format!("{rule} M0 0L0 0Z M24 24L24 24Z {path}")
     }
 
-    fn build(self, color: Option<Color>) -> View {
+    pub(super) fn build(self, color: Option<Color>) -> View {
         let icon = PathIcon::new().data(self.path_data());
         match color {
             // Read by the patched framework, see vendor/windows-reactor.

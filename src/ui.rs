@@ -174,6 +174,8 @@ pub enum Message {
     SetFont(&'static str),
     SetIconLibrary(&'static str),
     SetIconType(&'static str),
+    /// "table", "tiles", or "rows".
+    SetFoldersLayout(&'static str),
     SetAccent(Color),
     OpenColorPicker,
     ColorPicked(Option<Color>),
@@ -780,6 +782,9 @@ impl MainWindow {
                 if self.change(|settings| &mut settings.icon_pack, library.into()) {
                     icons::select(library, &self.settings.icon_type);
                 }
+            }
+            Message::SetFoldersLayout(layout) => {
+                self.change(|settings| &mut settings.folders_layout, layout.into());
             }
             Message::SetIconType(kind) => {
                 if icons::has_both_types(&self.settings.icon_pack)

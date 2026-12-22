@@ -174,6 +174,99 @@ fn item(icon: View, lines: Vec<View>, actions: Vec<View>, below: Option<View>) -
     card(stack_spaced(12.0, parts))
 }
 
+/// What a sync does and when, in words.
+struct SyncKind {
+    icon: Icon,
+    name: &'static str,
+    when: &'static str,
+    /// The same as `when`, for narrow places.
+    short: &'static str,
+}
+
+fn kind_of(job: &SyncJob) -> SyncKind {
+    let (name, _, icon, _) = MODES
+        .into_iter()
+        .find(|(_, mode, ..)| *mode == job.mode)
+        .unwrap_or(MODES[0]);
+    let (_, when) = TIMES
+        .into_iter()
+        .find(|(id, _)| *id == job.when)
+        .unwrap_or(TIMES[0]);
+    let short = match job.when.as_str() {
+        "5" => "5 minutes",
+        "15" => "15 minutes",
+        "60" => "Hourly",
+        "360" => "6 hours",
+        "1440" => "Daily",
+        "manual" => "By hand",
+        _ => "On change",
+    };
+    SyncKind {
+        icon,
+        name,
+        when,
+        short,
+    }
+}
+
+/// How a sync is doing, see `sync_state`.
+struct SyncState {
+    icon: Icon,
+    title: String,
+    more: String,
+    /// Everything about it, for the tooltip.
+    all: String,
+    /// For what needs a look.
+    color: Option<Color>,
+}
+
+impl SyncState {
+    fn line(&self, text: String) -> View {
+        let block = TextBlock::new()
+            .text(text)
+            .max_lines(1)
+            .text_trimming(TextTrimming::CharacterEllipsis);
+        let block = match self.color {
+            Some(color) => block.foreground(color),
+            None => block,
+        };
+        // A new symbol for each color: an existing one would keep its color.
+        let key = self.color.map_or(0, |color| {
+            u64::from_be_bytes([0, 0, 0, 0, 1, color.r, color.g, color.b])
+        });
+        let icon = StackPanel::new()
+            .keyed_children([KeyedView::new(key, self.icon.tinted(self.color, 16.0))]);
+        with_icon(icon, block.into()).tooltip(self.all.clone())
+    }
+}
+
+/// Text in one line, cut where the room ends.
+fn plain(text: impl Into<String>) -> View {
+    TextBlock::new()
+        .text(text)
+        .max_lines(1)
+        .text_trimming(TextTrimming::CharacterEllipsis)
+        .into()
+}
+
+fn with_icon(icon: View, text: View) -> View {
+    Grid::new()
+        .columns([GridLength::Pixel(16.0), GridLength::STAR])
+        .column_spacing(8.0)
+        .children((cell(0, icon), cell(1, text)))
+}
+
+/// A sync that is off stands back.
+fn faded(job: &SyncJob, view: View) -> View {
+    Border::new()
+        .opacity(if job.enabled { 1.0 } else { 0.5 })
+        .content(view)
+}
+
+/// A card whose content reaches its edges.
+fn frame(content: View) -> View {
+    surface(Thickness::uniform(0.0), content)
+}
 fn one_line(text: impl Into<String>) -> View {
     TextBlock::new()
         .text(text)
@@ -225,18 +318,18 @@ impl MainWindow {
         self.state.accounts.iter().find(|account| account.id == id)
     }
 
-    /// A place of a sync: its service and where on it, with its logo.
-    fn place_view(&self, place: &Place) -> View {
+    /// A place of a sync: its logo, its service, and where on it.
+    fn place_parts(&self, place: &Place) -> (View, String, String) {
         let path = place.path.trim_matches(['/', '\\']);
-        let (icon, service, line) = match self.account(&place.account) {
+        match self.account(&place.account) {
             _ if place.account.is_empty() => (
                 sized_icon(Icon::Folder, 16.0),
-                "THIS PC".to_owned(),
+                "This PC".to_owned(),
                 place.path.clone(),
             ),
             None => (
                 sized_icon(Icon::Warning, 16.0),
-                "REMOVED ACCOUNT".to_owned(),
+                "Removed account".to_owned(),
                 format!("/{path}"),
             ),
             Some(account) => {
@@ -246,7 +339,7 @@ impl MainWindow {
                     .trim_start_matches("http://");
                 let (service, line) = match account.kind {
                     Kind::Share => (
-                        "NETWORK SHARE".to_owned(),
+                        "Network share".to_owned(),
                         if path.is_empty() {
                             server.to_owned()
                         } else {
@@ -254,43 +347,17 @@ impl MainWindow {
                         },
                     ),
                     Kind::Nextcloud | Kind::WebDav => (
-                        format!("{} · {server}", account.kind.name().to_uppercase()),
+                        format!("{} · {server}", account.kind.name()),
                         format!("/{path}"),
                     ),
                     Kind::OneDrive | Kind::Mega => (
-                        format!("{} · {}", account.kind.name().to_uppercase(), account.user),
+                        format!("{} · {}", account.kind.name(), account.user),
                         format!("/{path}"),
                     ),
                 };
                 (logo(account.kind, 16.0), service, line)
             }
-        };
-        stack_spaced(
-            2.0,
-            vec![
-                TextBlock::new()
-                    .text(service)
-                    .font_size(11.0)
-                    .font_weight(FontWeight::SEMI_BOLD)
-                    .opacity(0.6)
-                    .max_lines(1)
-                    .text_trimming(TextTrimming::CharacterEllipsis)
-                    .into(),
-                Grid::new()
-                    .columns([GridLength::Auto, GridLength::STAR])
-                    .column_spacing(8.0)
-                    .children((
-                        cell(0, icon),
-                        cell(
-                            1,
-                            TextBlock::new()
-                                .text(line)
-                                .max_lines(1)
-                                .text_trimming(TextTrimming::CharacterEllipsis),
-                        ),
-                    )),
-            ],
-        )
+        }
     }
 
     // ----------------------------------------------------------- Folders
@@ -322,6 +389,7 @@ impl MainWindow {
                 horizontal(
                     8.0,
                     vec![
+                        self.layout_bar(ctx),
                         button(ctx, Icon::Refresh, "Sync all", Message::SyncAll),
                         button(ctx, icon, text, Message::Pause(!self.state.paused)),
                     ],
@@ -333,199 +401,406 @@ impl MainWindow {
                 "Add a sync to choose two folders to keep the same.",
             )));
         }
-        let cards = jobs
-            .iter()
-            .map(|job| KeyedView::new(job.id.clone(), self.job_card(ctx, job)));
-        parts.push(
-            StackPanel::new()
-                .spacing(CARD_GAP)
-                .keyed_children(cards.collect::<Vec<_>>()),
-        );
+        parts.push(match self.settings.folders_layout.as_str() {
+            _ if jobs.is_empty() => stack(Vec::new()),
+            "table" => self.sync_table(ctx),
+            "tiles" => {
+                // At least this wide, and never more than three in a row.
+                let count = (self.content_width() + CARD_GAP) / (320.0 + CARD_GAP);
+                columns(
+                    self.content_width(),
+                    (count as usize).clamp(1, 3),
+                    jobs.iter().map(|job| self.sync_tile(ctx, job)).collect(),
+                )
+            }
+            _ => StackPanel::new().spacing(CARD_GAP).keyed_children(
+                jobs.iter()
+                    .map(|job| KeyedView::new(job.id.clone(), self.sync_row(ctx, job)))
+                    .collect::<Vec<_>>(),
+            ),
+        });
         stack(parts)
     }
 
-    fn job_card(&self, ctx: &Ctx, job: &SyncJob) -> View {
-        let fresh = Status::default();
-        let status = self.state.statuses.get(&job.id).unwrap_or(&fresh);
-        let (_, _, icon, _) = MODES
-            .into_iter()
-            .find(|(_, mode, ..)| *mode == job.mode)
-            .unwrap_or(MODES[0]);
-        let arrow = if job.mode == Mode::TwoWay {
-            "↔"
-        } else {
-            "→"
+    /// A place in one line, with the name of the service where the path alone
+    /// does not tell.
+    fn place_line(&self, place: &Place) -> View {
+        let (icon, service, line) = self.place_parts(place);
+        let about = format!("{service}\n{line}");
+        let text = match self.account(&place.account) {
+            Some(account) if account.kind != Kind::Share => {
+                format!("{}{line}", account.kind.name())
+            }
+            _ => line,
         };
-        let id = || job.id.clone();
-        let busy = matches!(
-            status.phase,
-            Phase::Waiting | Phase::Running | Phase::Stopping
-        );
-        // Two buttons on every card, so the cards line up.
-        let mut actions = vec![if status.phase == Phase::Asking {
-            button(
-                ctx,
-                Icon::Warning,
-                "Review",
-                Message::AskApproval(Some(id())),
-            )
-        } else if busy {
-            command(
-                ctx,
-                Icon::Stop,
-                "Stop",
-                None,
-                status.phase != Phase::Stopping,
-                Message::StopSync(id()),
-            )
-        } else {
-            button(ctx, Icon::Refresh, "Sync", Message::StartSync(id()))
-        }];
-        actions.push(button(
+        with_icon(icon, plain(text)).tooltip(about)
+    }
+
+    /// Chooses how the syncs are shown.
+    fn layout_bar(&self, ctx: &Ctx) -> View {
+        const WIDTH: f64 = 116.0;
+        let tabs = [
+            ("table", "Table", Icon::Table),
+            ("tiles", "Tiles", Icon::Tiles),
+            ("rows", "Rows", Icon::Rows),
+        ]
+        .map(|(id, label, icon)| Tab {
+            id,
+            label: label.into(),
+            name: format!("Show as {}", label.to_lowercase()),
+            icon,
+            // Symbols only.
+            text: WIDTH,
+        });
+        let selected = match self.settings.folders_layout.as_str() {
+            id @ ("table" | "tiles") => id,
+            _ => "rows",
+        };
+        Border::new().width(WIDTH).content(tab_bar(
             ctx,
-            Icon::Edit,
-            "Edit",
-            Message::EditSync(Some(id())),
-        ));
-        let progress = (status.phase == Phase::Running).then(|| {
-            ProgressBar::new()
-                .automation_name("Progress")
-                .minimum(0.0)
-                .maximum(100.0)
-                .value(f64::from(status.percent))
-                .is_indeterminate(status.files == 0)
-                .into()
-        });
-        let state = one_line(if job.enabled || busy || status.phase == Phase::Asking {
-            status_text(status)
-        } else {
-            "Off · syncs only when you click Sync".to_owned()
-        });
-        let state = if matches!(status.phase, Phase::Failed | Phase::Partly | Phase::Asking) {
-            Grid::new()
-                .columns([GridLength::Auto, GridLength::STAR])
-                .column_spacing(6.0)
-                .children((cell(0, sized_icon(Icon::Warning, 14.0)), cell(1, state)))
-        } else {
-            state
-        };
-        let (mode_name, ..) = MODES
-            .into_iter()
-            .find(|(_, mode, ..)| *mode == job.mode)
-            .unwrap_or(MODES[0]);
-        let when = TIMES
-            .iter()
-            .find(|(id, _)| *id == job.when)
-            .map_or(job.when.as_str(), |(_, name)| *name);
-        // The kind of sync first, then its name, its places, and how it went.
-        let kind = horizontal(
-            6.0,
-            vec![
-                sized_icon(icon, 14.0),
-                TextBlock::new()
-                    .text(format!("{mode_name} · {when}").to_uppercase())
-                    .font_size(11.0)
-                    .font_weight(FontWeight::SEMI_BOLD)
-                    .opacity(0.72)
-                    .vertical_alignment(VerticalAlignment::Center)
-                    .into(),
-            ],
-        );
-        let name = TextBlock::new()
-            .text(job.name.clone())
-            .font_size(17.0)
-            .font_weight(FontWeight::SEMI_BOLD)
-            .max_lines(1)
-            .text_trimming(TextTrimming::CharacterEllipsis)
-            .into();
-        // The two places side by side, each under the name of its service.
-        let route = Border::new()
-            .background(ThemeBrush::ControlFill)
-            .corner_radius(6.0)
-            .padding(Thickness::new(14.0, 10.0, 14.0, 10.0))
-            .vertical_alignment(VerticalAlignment::Center)
-            .content(
-                Grid::new()
-                    .columns([GridLength::STAR, GridLength::Auto, GridLength::STAR])
-                    .column_spacing(14.0)
-                    .children((
-                        cell(0, self.place_view(&job.left)),
-                        cell(
-                            1,
-                            TextBlock::new()
-                                .text(arrow)
-                                .font_size(20.0)
-                                .opacity(0.72)
-                                .vertical_alignment(VerticalAlignment::Center),
-                        ),
-                        cell(2, self.place_view(&job.right)),
-                    )),
-            );
-        let toggled = id();
-        let switch = Border::new()
-            .vertical_alignment(VerticalAlignment::Center)
+            &tabs,
+            selected,
+            WIDTH,
+            Message::SetFoldersLayout,
+            self.is_dark,
+            true,
+        ))
+    }
+
+    fn status_of(&self, job: &SyncJob) -> Status {
+        self.state
+            .statuses
+            .get(&job.id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn sync_switch(&self, ctx: &Ctx, job: &SyncJob) -> View {
+        let id = job.id.clone();
+        Border::new()
             .content(switch(
                 &format!("{} on", job.name),
                 job.enabled,
-                ctx.callback(move |on| Message::ToggleSync(toggled.clone(), on)),
+                ctx.callback(move |on| Message::ToggleSync(id.clone(), on)),
             ))
             .tooltip(if job.enabled {
                 "On: syncs by itself"
             } else {
                 "Off: syncs only when you click Sync"
-            });
-        let faded = |view: View| -> View {
-            Border::new()
-                .opacity(if job.enabled { 1.0 } else { 0.5 })
-                .vertical_alignment(VerticalAlignment::Center)
-                .content(view)
+            })
+    }
+
+    /// The two buttons of a sync, equally wide on every sync.
+    fn sync_buttons(&self, ctx: &Ctx, job: &SyncJob) -> View {
+        let phase = self.status_of(job).phase;
+        let id = || job.id.clone();
+        let (icon, label, message) = match phase {
+            Phase::Asking => (Icon::Warning, "Review", Message::AskApproval(Some(id()))),
+            Phase::Waiting | Phase::Running | Phase::Stopping => {
+                (Icon::Stop, "Stop", Message::StopSync(id()))
+            }
+            _ => (Icon::Refresh, "Sync", Message::StartSync(id())),
         };
-        // As wide as the widest pair of buttons, so the cards line up.
-        let actions = Border::new()
-            .vertical_alignment(VerticalAlignment::Center)
-            .min_width(236.0)
-            .content(
-                Border::new()
-                    .horizontal_alignment(HorizontalAlignment::Right)
-                    .content(horizontal(8.0, actions)),
-            );
-        let about = stack_spaced(4.0, vec![kind, name, state]);
-        // Wide: one row. Narrow: the places under the name.
-        let row = if self.content_width() >= 1000.0 {
-            Grid::new()
-                .columns([
-                    GridLength::Auto,
-                    GridLength::Star(2.0),
-                    GridLength::Star(3.0),
-                    GridLength::Auto,
-                ])
-                .column_spacing(20.0)
-                .children((
-                    cell(0, switch),
-                    cell(1, faded(about)),
-                    cell(2, faded(route)),
-                    cell(3, actions),
-                ))
+        let square = |icon: Icon, label: &str, enabled: bool, message: Message| -> View {
+            Button::new()
+                .is_enabled(enabled)
+                .automation_name(format!("{label} {}", job.name))
+                .min_width(0.0)
+                .width(32.0)
+                .height(32.0)
+                .on_click(ctx.message(message))
+                .content(padded(0.0, small_icon(icon)))
+                .tooltip(label)
+        };
+        horizontal(
+            6.0,
+            vec![
+                square(icon, label, phase != Phase::Stopping, message),
+                square(Icon::Edit, "Edit", true, Message::EditSync(Some(id()))),
+            ],
+        )
+    }
+
+    /// How the last or current run went: symbol, short text, and more about it.
+    fn sync_state(&self, job: &SyncJob) -> SyncState {
+        let status = self.status_of(job);
+        let when = || {
+            if status.ended > 0 {
+                ago(status.ended)
+            } else {
+                "Never synced".to_owned()
+            }
+        };
+        let (icon, title, more) = match status.phase {
+            Phase::Waiting => (
+                Icon::Waiting,
+                "Waiting".to_owned(),
+                "For its turn".to_owned(),
+            ),
+            Phase::Running if status.files == 0 => (
+                Icon::Refresh,
+                "Checking".into(),
+                "Looking for changes".into(),
+            ),
+            Phase::Running => (
+                Icon::Refresh,
+                format!(
+                    "{} of {}",
+                    status.files_done.min(status.files),
+                    status.files
+                ),
+                status.current.clone(),
+            ),
+            Phase::Stopping => (Icon::Stop, "Stopping".into(), "Ends after this file".into()),
+            Phase::Asking => (
+                Icon::Warning,
+                "Needs approval".into(),
+                format!("Would delete {}", plural(status.count, "file")),
+            ),
+            _ if !job.enabled => (Icon::Minus, "Off".into(), when()),
+            Phase::New => (
+                Icon::Waiting,
+                "Not synced yet".into(),
+                "Never synced".into(),
+            ),
+            Phase::Done => (Icon::Check, "Up to date".into(), when()),
+            Phase::Partly => (
+                Icon::Warning,
+                format!("{} failed", plural(status.count, "file")),
+                when(),
+            ),
+            Phase::Failed => (Icon::Warning, "Failed".into(), status.note.clone()),
+            Phase::Stopped => (Icon::Stop, "Stopped".into(), when()),
+        };
+        let warning = if self.is_dark {
+            Color::rgb(0xff, 0xd4, 0x79)
         } else {
-            Grid::new()
-                .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
-                .rows([GridLength::Auto, GridLength::Auto])
-                .column_spacing(20.0)
-                .row_spacing(12.0)
-                .children((
-                    cell(0, switch),
-                    cell(1, faded(about)),
-                    cell(2, actions),
-                    Border::new()
-                        .grid_row(1)
-                        .grid_column(1)
-                        .grid_column_span(2)
-                        .content(faded(route)),
-                ))
+            Color::rgb(0x9d, 0x5d, 0x00)
         };
-        let mut parts = vec![row];
-        parts.extend(progress);
-        card(stack_spaced(12.0, parts))
+        SyncState {
+            icon,
+            title,
+            more,
+            all: status_text(&status),
+            color: match status.phase {
+                Phase::Asking => Some(warning),
+                Phase::Partly | Phase::Failed if job.enabled => Some(warning),
+                _ => None,
+            },
+        }
+    }
+
+    /// A line along the bottom edge while the sync runs, over the content so
+    /// that nothing moves.
+    fn with_progress(&self, job: &SyncJob, content: View) -> View {
+        let status = self.status_of(job);
+        let mut layers = vec![KeyedView::new("content", content)];
+        if status.phase == Phase::Running {
+            layers.push(KeyedView::new(
+                "progress",
+                ProgressBar::new()
+                    .automation_name("Progress")
+                    .vertical_alignment(VerticalAlignment::Bottom)
+                    .minimum(0.0)
+                    .maximum(100.0)
+                    .value(f64::from(status.percent))
+                    .is_indeterminate(status.files == 0),
+            ));
+        }
+        Grid::new().keyed_children(layers)
+    }
+
+    /// One line with columns shared by all syncs, under their headings.
+    fn sync_table(&self, ctx: &Ctx) -> View {
+        // Without room for all columns, the times go: they are in the tooltip
+        // of the kind.
+        let times = self.content_width() >= 820.0;
+        let grid =
+            |cells: Vec<View>, height: f64| -> View {
+                let mut widths = vec![
+                    GridLength::Pixel(40.0),
+                    GridLength::Pixel(18.0),
+                    GridLength::Star(if times { 1.0 } else { 0.9 }),
+                    GridLength::Star(if times { 1.25 } else { 1.0 }),
+                    GridLength::Star(if times { 1.35 } else { 1.0 }),
+                ];
+                if times {
+                    widths.push(GridLength::Pixel(layout::text_width(96.0)));
+                }
+                widths.extend([GridLength::Star(1.3), GridLength::Pixel(70.0)]);
+                Grid::new()
+                    .height(height)
+                    .margin(Thickness::new(16.0, 0.0, 16.0, 0.0))
+                    .columns(widths)
+                    .column_spacing(14.0)
+                    .keyed_children(cells.into_iter().enumerate().map(|(index, view)| {
+                        KeyedView::new(index as u64, cell(index as i32, view))
+                    }))
+            };
+        let mut heads = vec!["On", "", "Name", "From", "To"];
+        if times {
+            heads.push("Runs");
+        }
+        heads.extend(["Status", ""]);
+        let mut rows = vec![KeyedView::new(
+            "headings",
+            grid(heads.into_iter().map(one_line).collect(), 36.0),
+        )];
+        for job in &self.settings.jobs {
+            let kind = kind_of(job);
+            let state = self.sync_state(job);
+            let short = match self.status_of(job).phase {
+                Phase::Done if job.enabled => state.more.clone(),
+                _ => state.title.clone(),
+            };
+            let place = |place: &Place| {
+                let (icon, service, line) = self.place_parts(place);
+                let about = format!("{service}\n{line}");
+                with_icon(icon, plain(line)).tooltip(about)
+            };
+            let mut cells = vec![
+                self.sync_switch(ctx, job),
+                faded(
+                    job,
+                    Border::new()
+                        .content(small_icon(kind.icon))
+                        .tooltip(format!("{} · {}", kind.name, kind.when)),
+                ),
+                faded(job, strong(job.name.clone()).tooltip(job.name.clone())),
+                faded(job, place(&job.left)),
+                faded(job, place(&job.right)),
+            ];
+            if times {
+                cells.push(faded(job, one_line(kind.short)));
+            }
+            cells.extend([faded(job, state.line(short)), self.sync_buttons(ctx, job)]);
+            rows.push(KeyedView::new(
+                job.id.clone(),
+                Border::new()
+                    .border_brush(ThemeBrush::CardStroke)
+                    .border_thickness(Thickness::new(0.0, 1.0, 0.0, 0.0))
+                    .content(self.with_progress(job, grid(cells, 50.0))),
+            ));
+        }
+        frame(StackPanel::new().keyed_children(rows))
+    }
+
+    /// A card as wide as the others, several in a row.
+    fn sync_tile(&self, ctx: &Ctx, job: &SyncJob) -> View {
+        let kind = kind_of(job);
+        let state = self.sync_state(job);
+        let text = format!("{} · {}", state.title, state.more);
+        let head = Grid::new()
+            .columns([GridLength::Pixel(40.0), GridLength::STAR, GridLength::Auto])
+            .column_spacing(12.0)
+            .children((
+                cell(0, self.sync_switch(ctx, job)),
+                cell(
+                    1,
+                    faded(
+                        job,
+                        stack_spaced(
+                            2.0,
+                            vec![
+                                strong(job.name.clone()),
+                                one_line(format!("{} · {}", kind.name, kind.when)),
+                            ],
+                        ),
+                    ),
+                ),
+                cell(2, faded(job, sized_icon(kind.icon, 20.0))),
+            ));
+        let foot = Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(12.0)
+            .children((
+                cell(0, faded(job, state.line(text))),
+                cell(1, self.sync_buttons(ctx, job)),
+            ));
+        frame(
+            self.with_progress(
+                job,
+                Border::new()
+                    .padding(Thickness::uniform(16.0))
+                    .content(stack_spaced(
+                        12.0,
+                        vec![
+                            head,
+                            faded(
+                                job,
+                                stack_spaced(
+                                    8.0,
+                                    vec![self.place_line(&job.left), self.place_line(&job.right)],
+                                ),
+                            ),
+                            foot,
+                        ],
+                    )),
+            ),
+        )
+    }
+
+    /// A low card over the whole width, with the same columns on every sync.
+    fn sync_row(&self, ctx: &Ctx, job: &SyncJob) -> View {
+        let kind = kind_of(job);
+        let state = self.sync_state(job);
+        let two = |first: View, second: View| faded(job, stack_spaced(3.0, vec![first, second]));
+        let place = |place: &Place| {
+            let (icon, service, line) = self.place_parts(place);
+            let about = format!("{service}\n{line}");
+            two(one_line(service), with_icon(icon, plain(line))).tooltip(about)
+        };
+        let name = two(
+            strong(job.name.clone()),
+            with_icon(
+                small_icon(kind.icon),
+                one_line(format!("{} · {}", kind.name, kind.short)),
+            ),
+        )
+        .tooltip(format!("{}\n{} · {}", job.name, kind.name, kind.when));
+        // Without a tooltip around it: its first line has one, and the framework
+        // does not take one inside another.
+        let status = two(
+            state.line(state.title.clone()),
+            one_line(state.more.clone()),
+        );
+        let mut cells = vec![(GridLength::Pixel(40.0), self.sync_switch(ctx, job))];
+        cells.push((GridLength::Star(1.2), name));
+        if self.content_width() >= 820.0 {
+            let arrow = TextBlock::new()
+                .text(if job.mode == Mode::TwoWay {
+                    "↔"
+                } else {
+                    "→"
+                })
+                .font_size(18.0)
+                .horizontal_alignment(HorizontalAlignment::Center);
+            cells.push((GridLength::Star(1.25), place(&job.left)));
+            cells.push((GridLength::Pixel(22.0), faded(job, arrow.into())));
+            cells.push((GridLength::Star(1.35), place(&job.right)));
+        } else {
+            // One under the other.
+            cells.push((
+                GridLength::Star(1.3),
+                two(self.place_line(&job.left), self.place_line(&job.right)),
+            ));
+        }
+        cells.push((GridLength::Star(1.1), status));
+        cells.push((GridLength::Pixel(70.0), self.sync_buttons(ctx, job)));
+        let (widths, views): (Vec<_>, Vec<_>) = cells.into_iter().unzip();
+        frame(
+            self.with_progress(
+                job,
+                Grid::new()
+                    .min_height(66.0)
+                    .margin(Thickness::new(16.0, 0.0, 16.0, 0.0))
+                    .columns(widths)
+                    .column_spacing(16.0)
+                    .keyed_children(views.into_iter().enumerate().map(|(index, view)| {
+                        KeyedView::new(index as u64, cell(index as i32, view))
+                    })),
+            ),
+        )
     }
 
     fn editor(&self, ctx: &Ctx, draft: &SyncJob) -> View {

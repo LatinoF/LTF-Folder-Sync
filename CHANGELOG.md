@@ -1,3 +1,8 @@
+## v1.0.6 - 2026-12-22
+- **Type:** patch
+- **Description:** The Folders page shows the syncs as a table, tiles, or rows, chosen with the buttons at the top; every sync has the same size and columns in each.
+- **Notes:** Problems and syncs waiting for approval are marked in yellow. Rows is the default.
+
 ## v1.0.5 - 2026-12-22
 - **Type:** patch
 - **Description:** Sync cards use their width: kind, name, and status on the left, the two places side by side in a panel with their service, the buttons on the right; on narrow windows the places sit under the name.

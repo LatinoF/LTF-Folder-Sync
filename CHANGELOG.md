@@ -1,3 +1,7 @@
+## v1.4.1 - 2026-12-26
+- **Type:** patch
+- **Description:** The switch for the sync status in Explorer is in Settings, Sync.
+
 ## v1.4.0 - 2026-12-26
 - **Type:** minor
 - **Description:** Explorer can show how the synced folders and their files are, with a badge for in sync, syncing, needs attention, and turned off.

@@ -56,7 +56,8 @@
 
 Add a drive on the **Drives** page: choose the account, a folder in it or all of it, and a letter. One account can have several drives. This needs [WinFsp](https://winfsp.dev/rel/), a free driver that is installed once.
 
-- Files are downloaded when they are opened, and only the parts that are read.
+- Opening a folder only gets the list of what is in it. Files are downloaded when a program reads them, and only the parts that are read; Explorer itself reads some for thumbnails.
+- What was read is kept in `%LOCALAPPDATA%\LTF\LTF Folder Sync\Drives`, up to 4 GB, and deleted when the app ends.
 - Changes are kept on this PC first and uploaded a moment after the file is closed. What was not uploaded yet waits, also through a restart. The Drives page shows how many files wait.
 - When somebody else changed the same file in the meantime, both versions are kept.
 - Changes made elsewhere show up within about 30 seconds, or after a refresh.
@@ -68,7 +69,7 @@ Drives use WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos,
 
 ## Badges in Explorer
 
-Switch them on under **Settings > General > Sync status in Explorer**. Windows asks for an administrator once, and Explorer has to restart.
+Switch them on under **Settings > Sync > Sync status in Explorer**. Windows asks for an administrator once, and Explorer has to restart.
 
 - They are on folders of this PC, network drives, and shares, while the app runs. A file on this PC that was changed after the last sync loses its check at once; on a network drive or share, with the next sync.
 - Files that are left out, links, and extra files on the right side of a backup have none.

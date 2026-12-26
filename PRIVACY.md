@@ -27,7 +27,7 @@ The use of information received from Google APIs by LTF Folder Sync adheres to t
 
 - Remove an account on the Accounts page of the app to stop using it there.
 - Take back the access at the service itself, for Google at [myaccount.google.com/connections](https://myaccount.google.com/connections).
-- To delete what the app keeps on your PC, close it and delete `%APPDATA%\LTF\LTF Folder Sync`.
+- To delete what the app keeps on your PC, close it and delete `%APPDATA%\LTF\LTF Folder Sync` and `%LOCALAPPDATA%\LTF\LTF Folder Sync`. Files in the second one may still wait for their upload.
 
 ## Questions
 

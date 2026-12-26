@@ -113,11 +113,7 @@ impl MainWindow {
                 Message::SetAutoUpdate,
             ),
         ]);
-        // A row of its own, so that none stays half empty.
-        stack(vec![
-            columns(self.content_width(), 2, cards),
-            self.badges_setting(ctx),
-        ])
+        columns(self.content_width(), 2, cards)
     }
 
     fn badges_setting(&self, ctx: &Ctx) -> View {
@@ -176,7 +172,7 @@ impl MainWindow {
         // Two columns only where the longest name fits next to its list.
         let needed = (layout::text_width(200.0) + CONTROL_WIDTH + 80.0) * 2.0 + CARD_GAP;
         let most = if self.content_width() < needed { 1 } else { 2 };
-        columns(
+        let numbers = columns(
             self.content_width(),
             most,
             vec![
@@ -209,7 +205,8 @@ impl MainWindow {
                     Message::SetServerCheck,
                 ),
             ],
-        )
+        );
+        stack(vec![numbers, self.badges_setting(ctx)])
     }
 
     fn update_setting(&self, ctx: &Ctx) -> View {

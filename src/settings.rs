@@ -33,14 +33,31 @@ pub struct Place {
     pub path: String,
 }
 
-/// An account that is shown as a drive.
+/// An account, or a folder in it, that is shown as a drive.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CloudDrive {
     /// Id of the account.
     pub account: String,
+    /// Folder in the account, empty for all of it.
+    pub path: String,
     /// With a colon, as `O:`.
     pub letter: String,
+}
+
+impl CloudDrive {
+    /// What it shows, in one word. The files that wait for their upload are
+    /// kept under it, so the same folder finds them again.
+    pub fn key(&self) -> String {
+        if self.path.is_empty() {
+            return self.account.clone();
+        }
+        let path = crate::sync::key(&self.path);
+        let hash = ring::digest::digest(&ring::digest::SHA256, path.as_bytes());
+        let hash = hash.as_ref()[..8].iter();
+        let hash: String = hash.map(|byte| format!("{byte:02x}")).collect();
+        format!("{}-{hash}", self.account)
+    }
 }
 
 /// Two folders to keep in sync.

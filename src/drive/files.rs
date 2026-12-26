@@ -157,7 +157,7 @@ pub struct Handle {
 pub struct Progress {
     pub waiting: usize,
     pub trouble: String,
-    pub space: Option<(u64, u64)>,
+    pub space: Option<Space>,
 }
 
 pub struct Files {
@@ -1228,8 +1228,8 @@ impl Files {
 
     // ------------------------------------------------------------- Space
 
-    fn room(&self, state: &State) -> Option<(u64, u64)> {
-        let space = state.space?;
+    fn room(&self, state: &State) -> Option<Space> {
+        let mut space = state.space?;
         // What is on its way takes its place already.
         let waiting: u64 = state
             .nodes
@@ -1244,11 +1244,12 @@ impl Files {
                 }
             })
             .sum();
-        Some((space.total, space.free.saturating_sub(waiting)))
+        space.free = space.free.saturating_sub(waiting);
+        Some(space)
     }
 
     /// Total and free bytes, if the account tells them.
-    pub fn space(&self) -> Option<(u64, u64)> {
+    pub fn space(&self) -> Option<Space> {
         self.room(&self.state())
     }
 

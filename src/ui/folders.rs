@@ -4,7 +4,6 @@ use super::icons::Icon;
 use super::widgets::*;
 use super::*;
 use crate::accounts::{Account, Kind};
-use crate::drive;
 use crate::engine::{Line, Phase, Status};
 use crate::settings::{Place, SyncJob};
 use crate::sync::plan::Mode;
@@ -68,7 +67,7 @@ pub(super) fn kind_icon(kind: Kind) -> Icon {
     }
 }
 
-fn plural(count: usize, one: &str) -> String {
+pub(super) fn plural(count: usize, one: &str) -> String {
     if count == 1 {
         format!("1 {one}")
     } else {
@@ -87,7 +86,7 @@ pub(super) fn ago(time: i64) -> String {
 
 /// List to choose one of several things that are not known before. A new
 /// choice of things makes a new control.
-fn choice_of(
+pub(super) fn choice_of(
     ctx: &Ctx,
     name: &str,
     options: Vec<String>,
@@ -107,8 +106,25 @@ fn choice_of(
     Grid::new().keyed_children([KeyedView::new(key, list)])
 }
 
+/// The service and the user.
+pub(super) fn short_title(account: &Account) -> String {
+    let kind = account.kind.name();
+    match (account.user.as_str(), account.kind) {
+        ("", Kind::Share) => format!("{kind} ({})", account.server),
+        ("", _) => kind.to_owned(),
+        (user, _) => format!("{kind} ({user})"),
+    }
+}
+
 /// Button with only a symbol. `name` is for screen readers.
-fn square(ctx: &Ctx, icon: Icon, label: &str, name: &str, enabled: bool, message: Message) -> View {
+pub(super) fn square(
+    ctx: &Ctx,
+    icon: Icon,
+    label: &str,
+    name: &str,
+    enabled: bool,
+    message: Message,
+) -> View {
     Button::new()
         .is_enabled(enabled)
         .automation_name(name)
@@ -121,7 +137,7 @@ fn square(ctx: &Ctx, icon: Icon, label: &str, name: &str, enabled: bool, message
 }
 
 /// A size as Explorer writes it.
-fn bytes(size: u64) -> String {
+pub(super) fn bytes(size: u64) -> String {
     let mut value = size as f64;
     let mut unit = 0;
     while value >= 1000.0 && unit < 5 {
@@ -281,7 +297,7 @@ fn faded(job: &SyncJob, view: View) -> View {
 fn frame(content: View) -> View {
     surface(Thickness::uniform(0.0), content)
 }
-fn one_line(text: impl Into<String>) -> View {
+pub(super) fn one_line(text: impl Into<String>) -> View {
     TextBlock::new()
         .text(text)
         .font_size(13.0)
@@ -291,7 +307,7 @@ fn one_line(text: impl Into<String>) -> View {
         .into()
 }
 
-fn strong(text: impl Into<String>) -> View {
+pub(super) fn strong(text: impl Into<String>) -> View {
     TextBlock::new()
         .text(text)
         .font_weight(FontWeight::SEMI_BOLD)
@@ -1035,138 +1051,53 @@ impl MainWindow {
         stack(parts)
     }
 
-    /// What kind of account it is, whose, and the drive it is shown as.
+    /// What kind of account it is and whose.
     fn account_tile(&self, ctx: &Ctx, account: &Account) -> View {
         let id = || account.id.clone();
-        let title = match (account.user.as_str(), account.kind) {
-            ("", Kind::Share) => format!("{} ({})", account.kind.name(), account.server),
-            ("", _) => account.kind.name().to_owned(),
-            (user, _) => format!("{} ({user})", account.kind.name()),
-        };
+        let title = short_title(account);
         let about = if account.server.is_empty() {
             title.clone()
         } else {
             format!("{title}\n{}", account.server)
         };
         let action = |icon: Icon, label: &str, message: Message| {
-            square(
-                ctx,
-                icon,
-                label,
-                &format!("{label}, {title}"),
-                true,
-                message,
-            )
+            let name = format!("{label}, {title}");
+            square(ctx, icon, label, &name, true, message)
         };
-        let shown = self
-            .settings
-            .drives
-            .iter()
-            .find(|drive| drive.account == account.id);
-        let choice = if account.kind == Kind::Share {
-            // Windows itself can show a share as a drive.
-            one_line(account.server.clone())
-        } else {
-            let own = shown.map_or("", |drive| &drive.letter);
-            let mut letters = drive::free_letters(own);
-            letters.retain(|letter| {
-                let mut drives = self.settings.drives.iter();
-                letter == own || !drives.any(|drive| drive.letter == *letter)
-            });
-            let selected = letters.iter().position(|letter| letter == own);
-            let names = std::iter::once("No drive".to_owned())
-                .chain(letters.iter().map(|letter| format!("Drive {letter}")))
-                .collect();
-            let account = id();
-            choice_of(
-                ctx,
-                &format!("Drive for {title}"),
-                names,
-                Some(selected.map_or(0, |index| index + 1)),
-                self.choice_round,
-                move |index| {
-                    let letter = index.checked_sub(1).and_then(|index| letters.get(index));
-                    Message::SetDrive(account.clone(), letter.cloned().unwrap_or_default())
-                },
-            )
-        };
-        let mut lines = vec![
-            Grid::new()
-                .columns([GridLength::Auto, GridLength::STAR])
-                .column_spacing(12.0)
-                .children((
-                    cell(0, logo(account.kind, 20.0)),
-                    cell(1, strong(title.clone())),
-                ))
-                .tooltip(about),
-            Grid::new()
-                .columns([GridLength::STAR, GridLength::Auto])
-                .column_spacing(12.0)
-                .children((
-                    cell(0, choice),
-                    cell(
-                        1,
-                        horizontal(
-                            6.0,
-                            vec![
-                                action(Icon::Add, "Add sync", Message::SyncWithAccount(id())),
-                                action(
-                                    Icon::Person,
-                                    "Sign in again",
-                                    Message::OpenSignIn(Some(id())),
-                                ),
-                                action(Icon::Delete, "Remove", Message::AskRemoveAccount(id())),
-                            ],
+        card(stack_spaced(
+            12.0,
+            vec![
+                Grid::new()
+                    .columns([GridLength::Auto, GridLength::STAR])
+                    .column_spacing(12.0)
+                    .children((
+                        cell(0, logo(account.kind, 20.0)),
+                        cell(1, strong(title.clone())),
+                    ))
+                    .tooltip(about),
+                horizontal(
+                    6.0,
+                    vec![
+                        action(Icon::Add, "Add sync", Message::SyncWithAccount(id())),
+                        action(
+                            Icon::Person,
+                            "Sign in again",
+                            Message::OpenSignIn(Some(id())),
                         ),
-                    ),
-                )),
-        ];
-        if shown.is_some() {
-            lines.push(self.drive_state(&account.id));
-        } else if !self.settings.drives.is_empty() {
-            // As high as the ones with a drive.
-            lines.push(one_line(" "));
-        }
-        card(stack_spaced(12.0, lines))
+                        action(Icon::Delete, "Remove", Message::AskRemoveAccount(id())),
+                    ],
+                ),
+            ],
+        ))
     }
 
     /// For what needs a look.
-    fn alert_color(&self) -> Color {
+    pub(super) fn alert_color(&self) -> Color {
         if self.is_dark {
             Color::rgb(0xff, 0xd4, 0x79)
         } else {
             Color::rgb(0x9d, 0x5d, 0x00)
         }
-    }
-
-    /// How the drive of an account is doing, in one line.
-    fn drive_state(&self, account: &str) -> View {
-        let status = self.state.drives.get(account).cloned().unwrap_or_default();
-        let files = plural(status.waiting, "file");
-        let (text, bad) = match status.phase {
-            drive::Phase::Connecting => ("Connecting…".to_owned(), false),
-            drive::Phase::Failed => (status.note, true),
-            drive::Phase::Ready if !status.note.is_empty() => {
-                (format!("{files} not uploaded: {}", status.note), true)
-            }
-            drive::Phase::Ready if status.waiting > 0 => (format!("Uploading {files}…"), false),
-            drive::Phase::Ready => match status.space {
-                Some((total, free)) => (format!("{} free of {}", bytes(free), bytes(total)), false),
-                None => ("Ready".to_owned(), false),
-            },
-        };
-        if !bad {
-            return one_line(text);
-        }
-        let line = TextBlock::new()
-            .text(text.clone())
-            .max_lines(1)
-            .text_trimming(TextTrimming::CharacterEllipsis)
-            .foreground(self.alert_color());
-        let key = u64::from(self.is_dark);
-        Grid::new()
-            .keyed_children([KeyedView::new(key, line)])
-            .tooltip(text)
     }
 
     /// The kinds of places, to choose the one to add.
@@ -1543,7 +1474,7 @@ impl MainWindow {
                                 stack_spaced(2.0, vec![strong(format!("{} is ready", account.title())), dim(if account.kind == Kind::Share {
  "Add a sync to keep one of its folders the same as a folder on this PC."
  } else {
- "Add a sync to keep one of its folders the same as a folder on this PC, or choose a drive letter for it on the Accounts page."
+ "Add a sync to keep one of its folders the same as a folder on this PC, or show it as a drive on the Drives page."
  })]),
                             ),
                         )),
@@ -1651,6 +1582,15 @@ impl MainWindow {
                 primary: Some((Icon::Delete, "Remove", true)),
                 close: "Cancel",
                 closed: ctx.callback(Message::RemoveAccountClosed),
+            }),
+            dialog(Dialog {
+                open: self.disconnecting,
+                title: "Remove this drive?",
+                width: 400.0,
+                content: label(self.disconnect_text()),
+                primary: Some((Icon::Delete, "Remove", true)),
+                close: "Cancel",
+                closed: ctx.callback(Message::DeleteDriveClosed),
             }),
             self.browser(ctx),
         ]

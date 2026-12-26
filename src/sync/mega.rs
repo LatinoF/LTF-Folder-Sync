@@ -475,9 +475,7 @@ impl Store for Mega {
 
     fn space(&self) -> Result<Option<Space>> {
         let quota = wait(self.client.get_storage_quotas())?;
-        Ok((quota.memory_total > 0).then(|| Space {
-            total: quota.memory_total,
-            free: quota.memory_total.saturating_sub(quota.memory_used),
-        }))
+        Ok((quota.memory_total > 0)
+            .then(|| Space::new(quota.memory_total, quota.memory_used, u64::MAX)))
     }
 }

@@ -23,6 +23,7 @@ impl MainWindow {
     pub(super) fn page_view(&self, ctx: &Ctx) -> View {
         match self.page {
             Page::Folders => self.folders_page(ctx),
+            Page::Drives => self.drives_page(ctx),
             Page::Accounts => self.accounts_page(ctx),
             Page::Activity => self.activity_page(ctx),
             Page::Settings => self.settings_page(ctx),
@@ -361,11 +362,6 @@ impl MainWindow {
             setting(
                 "App data folder",
                 button(ctx, Icon::Folder, "Open folder", Message::OpenDataFolder),
-            ),
-            // WinFsp asks for this notice.
-            setting(
-                "Drives use WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos",
-                button(ctx, Icon::External, "Website", Message::OpenWinFsp),
             ),
             setting(
                 "Reset settings",

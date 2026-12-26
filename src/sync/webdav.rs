@@ -599,10 +599,8 @@ fn quota(text: &str) -> Option<Space> {
             .ok()
     };
     let free = value("quota-available-bytes")?;
-    Some(Space {
-        total: free.checked_add(value("quota-used-bytes")?)?,
-        free,
-    })
+    let used = value("quota-used-bytes")?;
+    Some(Space::new(free.checked_add(used)?, used, free))
 }
 
 /// What a browser sign-in to Nextcloud gives: the server, the account in
@@ -768,13 +766,7 @@ mod parsing {
                 r#"<d:a xmlns:d="DAV:"><d:quota-available-bytes>{free}</d:quota-available-bytes><d:quota-used-bytes>5</d:quota-used-bytes></d:a>"#
             ))
         };
-        assert_eq!(
-            limit("10"),
-            Some(Space {
-                total: 15,
-                free: 10
-            })
-        );
+        assert_eq!(limit("10"), Some(Space::new(15, 5, 10)));
         assert_eq!(limit("-3"), None);
     }
 }

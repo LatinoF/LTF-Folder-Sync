@@ -14,6 +14,7 @@ use windows_reactor::*;
 use windows_sys::Win32::Foundation::HWND;
 
 // Generated: every library has the same icons, not all of them in use.
+mod drives;
 mod folders;
 #[allow(dead_code)]
 mod icon_data;
@@ -42,25 +43,28 @@ const DEFAULT_ACCENT: (u8, u8, u8) = (0x28, 0x78, 0xD8);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Page {
     Folders,
+    Drives,
     Accounts,
     Activity,
     Settings,
 }
 
 impl Page {
-    const ALL: [Page; 4] = [
+    const ALL: [Page; 5] = [
         Page::Folders,
+        Page::Drives,
         Page::Accounts,
         Page::Activity,
         Page::Settings,
     ];
     /// All pages except Settings, which is a pinned button below them.
-    const MENU: [Page; 3] = [Page::Folders, Page::Accounts, Page::Activity];
+    const MENU: [Page; 4] = [Page::Folders, Page::Drives, Page::Accounts, Page::Activity];
 
     /// The name in the navigation.
     fn tag(self) -> &'static str {
         match self {
             Page::Folders => "Folders",
+            Page::Drives => "Drives",
             Page::Accounts => "Accounts",
             Page::Activity => "Activity",
             Page::Settings => "Settings",
@@ -74,6 +78,7 @@ impl Page {
     fn icon(self) -> Icon {
         match self {
             Page::Folders => Icon::Folder,
+            Page::Drives => Icon::HardDrive,
             Page::Accounts => Icon::Person,
             Page::Activity => Icon::History,
             Page::Settings => Icon::Settings,
@@ -152,8 +157,19 @@ pub enum Message {
     OwnApp(bool),
     AskRemoveAccount(String),
     RemoveAccountClosed(ContentDialogResult),
-    /// Shows an account as the drive with this letter, or not without one.
-    SetDrive(String, String),
+    /// Opens the editor for the drive with this letter, or for a new one.
+    EditDrive(Option<String>),
+    DriveAccount(String),
+    DrivePath(String),
+    DriveLetter(String),
+    BrowseDrive,
+    SaveDrive,
+    CloseDrive,
+    AskDeleteDrive,
+    DeleteDriveClosed(ContentDialogResult),
+    /// Shows it in Explorer.
+    OpenDrive(String),
+    AccountForDrive,
     OpenWinFsp,
 
     ActivityTab(&'static str),
@@ -220,8 +236,13 @@ pub struct MainWindow {
     deleting: bool,
     /// The sync that waits for a decision about deletions.
     approving: Option<String>,
-    /// Whether it is for the left folder, and where the user is.
-    browsing: Option<(bool, Place)>,
+    /// Whether it is for the left folder, or nothing for a drive, and where
+    /// the user is.
+    browsing: Option<(Option<bool>, Place)>,
+    /// The drive in the editor.
+    drive_draft: Option<drives::DriveDraft>,
+    drive_error: String,
+    disconnecting: bool,
     sign_in: Option<SignIn>,
     /// The kinds of account are shown.
     choosing: bool,
@@ -557,7 +578,7 @@ impl MainWindow {
                     });
                 } else {
                     let path = place.path.replace('\\', "/").trim_matches('/').to_owned();
-                    self.browsing = Some((left, place));
+                    self.browsing = Some((Some(left), place));
                     self.handle(Message::BrowseTo(path), context);
                 }
             }
@@ -573,7 +594,10 @@ impl MainWindow {
                 if let Some((left, place)) = self.browsing.take()
                     && result == ContentDialogResult::Primary
                 {
-                    self.handle(Message::FolderChosen(left, Some(place.path)), context);
+                    match left {
+                        Some(left) => self.handle(Message::FolderChosen(left, Some(place.path)), context),
+                        None => self.handle(Message::DrivePath(place.path), context),
+                    }
                 }
             }
             Message::FolderChosen(left, folder) => {
@@ -703,7 +727,7 @@ impl MainWindow {
                 let drive = self.settings.drives.iter().find(|drive| drive.account == id);
                 match (user, drive) {
                     (Some(job), _) => self.status = format!("{} still uses this account", job.name),
-                    (_, Some(drive)) => self.status = format!("It is still drive {}: choose No drive first", drive.letter),
+                    (_, Some(drive)) => self.status = format!("It is still drive {}: remove that on the Drives page first", drive.letter),
                     _ => self.removing = Some(id),
                 }
             }
@@ -715,25 +739,62 @@ impl MainWindow {
                 }
             }
 
-            Message::SetDrive(account, letter) => {
-                let old = self.settings.drives.iter().find(|drive| drive.account == account);
-                if old.map_or("", |drive| &drive.letter) == letter {
+            Message::EditDrive(letter) => {
+                self.drive_error.clear();
+                self.choice_round += 1;
+                self.drive_draft = Some(self.drive_draft(letter.as_deref()));
+            }
+            Message::DriveAccount(account) => {
+                if let Some(draft) = &mut self.drive_draft
+                    && draft.new.account != account
+                {
+                    draft.new.account = account;
+                    draft.new.path.clear();
+                    self.drive_error.clear();
+                }
+            }
+            Message::DrivePath(path) => {
+                if let Some(draft) = &mut self.drive_draft {
+                    draft.new.path = path;
+                    self.drive_error.clear();
+                }
+            }
+            Message::DriveLetter(letter) => {
+                if let Some(draft) = &mut self.drive_draft {
+                    draft.new.letter = letter;
+                    self.drive_error.clear();
+                }
+            }
+            Message::BrowseDrive => {
+                let Some(draft) = &self.drive_draft else { return };
+                if draft.new.account.is_empty() {
+                    self.drive_error = "Choose an account".into();
                     return;
                 }
-                let waiting = self.state.drives.get(&account).map_or(0, |drive| drive.waiting);
-                self.settings.drives.retain(|drive| drive.account != account);
-                if letter.is_empty() {
-                    if waiting > 0 {
-                        self.status = "Files that are not uploaded yet wait until it is a drive again".into();
-                    }
-                } else {
-                    if !crate::drive::winfsp::installed() {
-                        self.status = "Install WinFsp first: its page is open in the browser".into();
-                        let _ = open::that("https://winfsp.dev/rel/");
-                    }
-                    self.settings.drives.push(CloudDrive { account, letter });
+                let path = draft.new.path.replace('\\', "/").trim_matches('/').to_owned();
+                self.browsing = Some((None, Place { account: draft.new.account.clone(), path: path.clone() }));
+                self.handle(Message::BrowseTo(path), context);
+            }
+            Message::SaveDrive => self.save_drive(),
+            Message::CloseDrive => self.drive_draft = None,
+            Message::AskDeleteDrive => self.disconnecting = true,
+            Message::DeleteDriveClosed(result) => {
+                if std::mem::take(&mut self.disconnecting)
+                    && result == ContentDialogResult::Primary
+                    && let Some(old) = self.drive_draft.take().and_then(|draft| draft.old)
+                {
+                    self.settings.drives.retain(|drive| *drive != old);
+                    self.save_settings();
                 }
-                self.save_settings();
+            }
+            Message::OpenDrive(letter) => {
+                if open::that(format!("{letter}\\")).is_err() {
+                    self.status = format!("Cannot open {letter}");
+                }
+            }
+            Message::AccountForDrive => {
+                self.page = Page::Accounts;
+                self.handle(Message::AddAccount, context);
             }
             Message::OpenWinFsp => {
                 let _ = open::that("https://github.com/winfsp/winfsp");
@@ -946,6 +1007,7 @@ impl Component for MainWindow {
             .flatten()
             .and_then(|data| serde_json::from_slice(&data).ok())
             .unwrap_or_default();
+        let settings_drive = settings.drives.first().cloned();
         let job = settings.jobs.first();
         let draft = if matches!(wanted.as_str(), "edit" | "browse") {
             job.cloned()
@@ -970,7 +1032,7 @@ impl Component for MainWindow {
             .folders
             .as_ref()
             .filter(|_| wanted == "browse")
-            .map(|(place, _)| (false, place.clone()));
+            .map(|(place, _)| (Some(false), place.clone()));
         let connected = (wanted == "connected")
             .then(|| state.accounts.first().map(|account| account.id.clone()))
             .flatten();
@@ -981,6 +1043,7 @@ impl Component for MainWindow {
                 page.unwrap_or(match wanted.as_str() {
                     "newaccount" | "addshare" | "addcloud" | "addmega" | "addonedrive"
                     | "connected" => Page::Accounts,
+                    "editdrive" => Page::Drives,
                     _ => Page::Folders,
                 })
             },
@@ -1006,6 +1069,17 @@ impl Component for MainWindow {
             deleting: false,
             approving,
             browsing,
+            drive_draft: (wanted == "editdrive")
+                .then(|| {
+                    let drive = settings_drive.clone()?;
+                    Some(drives::DriveDraft {
+                        old: Some(drive.clone()),
+                        new: drive,
+                    })
+                })
+                .flatten(),
+            drive_error: String::new(),
+            disconnecting: false,
             sign_in: [
                 ("addshare", accounts::Kind::Share),
                 ("addcloud", accounts::Kind::Nextcloud),

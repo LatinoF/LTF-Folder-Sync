@@ -543,9 +543,11 @@ impl Store for OneDrive {
         Ok(quota["total"]
             .as_u64()
             .filter(|total| *total > 0)
-            .map(|total| Space {
-                total,
-                free: quota["remaining"].as_u64().unwrap_or_default().min(total),
+            .map(|total| {
+                let free = quota["remaining"].as_u64().unwrap_or_default();
+                // The recycle bin takes space as well, so this can be less.
+                let used = quota["used"].as_u64().unwrap_or(total.saturating_sub(free));
+                Space::new(total, used, free)
             }))
     }
 

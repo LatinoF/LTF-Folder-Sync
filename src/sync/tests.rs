@@ -674,10 +674,7 @@ fn nextcloud_server() {
     drive::exercise(Box::new(open("drive")), &|| Box::new(open("drive")));
     assert_eq!(
         open("").space().unwrap(),
-        Some(Space {
-            total: 10_000_000_000,
-            free: 9_000_000_000
-        })
+        Some(Space::new(10_000_000_000, 1_000_000_000, 9_000_000_000))
     );
 }
 
@@ -702,10 +699,7 @@ fn mega_server() {
     drive::exercise(Box::new(open("drive")), &|| Box::new(open("drive")));
     assert_eq!(
         open("").space().unwrap(),
-        Some(Space {
-            total: 10_000_000_000,
-            free: 9_000_000_000
-        })
+        Some(Space::new(10_000_000_000, 1_000_000_000, 9_000_000_000))
     );
 }
 /// Asks the real server, which may want its puzzle solved first.
@@ -747,9 +741,14 @@ fn onedrive_server() {
     drive::exercise(Box::new(open("drive")), &|| Box::new(open("drive")));
     assert_eq!(
         open("").space().unwrap(),
-        Some(Space {
-            total: 10_000_000_000,
-            free: 9_000_000_000
-        })
+        Some(Space::new(10_000_000_000, 1_000_000_000, 9_000_000_000))
     );
+}
+
+#[test]
+fn an_account_over_its_limit_is_full() {
+    let space = Space::new(10, 384, 0);
+    assert_eq!((space.total, space.free, space.limit), (384, 0, Some(10)));
+    let space = Space::new(100, 40, 60);
+    assert_eq!((space.total, space.free, space.limit), (100, 60, None));
 }

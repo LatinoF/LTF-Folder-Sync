@@ -36,6 +36,8 @@
 
 ![Edit a sync](docs/images/editor.png)
 
+![Drives](docs/images/drives.png)
+
 ![Accounts](docs/images/accounts.png)
 
 ![Add an account](docs/images/add-account.png)
@@ -50,14 +52,14 @@
 
 ## Drives
 
-Choose a letter for an account on the **Accounts** page. This needs [WinFsp](https://winfsp.dev/rel/), a free driver that is installed once.
+Add a drive on the **Drives** page: choose the account, a folder in it or all of it, and a letter. One account can have several drives. This needs [WinFsp](https://winfsp.dev/rel/), a free driver that is installed once.
 
 - Files are downloaded when they are opened, and only the parts that are read.
-- Changes are kept on this PC first and uploaded a moment after the file is closed. What was not uploaded yet waits, also through a restart. The Accounts page shows how many files wait.
+- Changes are kept on this PC first and uploaded a moment after the file is closed. What was not uploaded yet waits, also through a restart. The Drives page shows how many files wait.
 - When somebody else changed the same file in the meantime, both versions are kept.
 - Changes made elsewhere show up within about 30 seconds, or after a refresh.
 - Deleted files go to the recycle bin of the service and not to the one of Windows. A plain WebDAV server may have none.
-- The drive is there while the app runs. An account that does not tell its size shows 1 TB.
+- The drive is there while the app runs. An account that does not tell its size shows 1 TB, and one with more in it than its plan allows is shown as full.
 - Shared folders of others and notebooks in OneDrive are not shown.
 
 Drives use WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos, https://github.com/winfsp/winfsp.
@@ -83,7 +85,7 @@ New versions can be installed from **Settings > General**, or automatically.
 cargo build --release --target x86_64-pc-windows-msvc
 ```
 
-This needs Rust with the `x86_64-pc-windows-msvc` target, Visual C++ Build Tools, and the Windows SDK. `uv run tests/servers.py cargo test server -- --ignored` tests the WebDAV, Nextcloud, OneDrive, and MEGA code against local stand-ins, and `uv run tests/servers.py python tests/drives.py` a whole drive.
+This needs Rust with the `x86_64-pc-windows-msvc` target, Visual C++ Build Tools, and the Windows SDK. `uv run tests/servers.py cargo test server -- --ignored` tests the WebDAV, Nextcloud, OneDrive, and MEGA code against local stand-ins, and `uv run tests/servers.py uv run tests/drives.py` a whole drive.
 
 ## License
 

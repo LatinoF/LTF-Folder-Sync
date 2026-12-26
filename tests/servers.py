@@ -148,7 +148,8 @@ class Nextcloud(Base):
         if verb == "GET":
             return self.content(file.read_bytes())
         if verb == "PROPFIND" and b"quota-used-bytes" in self.body:
-            text = '<d:multistatus xmlns:d="DAV:"><d:response><d:propstat><d:prop><d:quota-available-bytes>9000000000</d:quota-available-bytes><d:quota-used-bytes>1000000000</d:quota-used-bytes></d:prop></d:propstat></d:response></d:multistatus>'
+            free = 0 if (root / "full").exists() else 9000000000
+            text = f'<d:multistatus xmlns:d="DAV:"><d:response><d:propstat><d:prop><d:quota-available-bytes>{free}</d:quota-available-bytes><d:quota-used-bytes>1000000000</d:quota-used-bytes></d:prop></d:propstat></d:response></d:multistatus>'
             return self.answer(207, text.encode(), "application/xml")
         if verb == "PROPFIND":
             items = [file] + (sorted(file.iterdir()) if self.headers["Depth"] == "1" and file.is_dir() else [])

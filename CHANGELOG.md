@@ -1,3 +1,8 @@
+## v1.2.0 - 2026-12-26
+- **Type:** minor
+- **Description:** Drives have a page of their own, where a drive can also be a folder of an account, and one account can have several drives.
+- **Notes:** An account over its limit shows what is really in it. Explorer shows the bar of a drive and no longer "LTF Cloud". The WinFsp notice moved from Settings to the drive editor.
+
 ## v1.1.0 - 2026-12-26
 - **Type:** minor
 - **Description:** OneDrive, MEGA, Nextcloud, and WebDAV accounts can be shown as drives with a letter, with the size of the account and all files, to open, add, change, and delete.

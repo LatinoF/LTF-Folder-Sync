@@ -373,10 +373,24 @@ impl<T: std::io::Write> std::io::Write for Metered<T> {
 }
 
 /// Size of an account, in bytes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Space {
     pub total: u64,
     pub free: u64,
+    /// What the account allows, when there is more than that in it. Nothing
+    /// can be added then.
+    pub limit: Option<u64>,
+}
+
+impl Space {
+    pub fn new(allowed: u64, used: u64, free: u64) -> Self {
+        Self {
+            total: allowed.max(used),
+            free: free.min(allowed.saturating_sub(used)),
+            limit: (used > allowed).then_some(allowed),
+        }
+    }
 }
 
 /// One place with files. Paths start at the synced folder in it.

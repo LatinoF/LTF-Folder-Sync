@@ -365,7 +365,8 @@ impl Mounted {
         params.file_info_timeout = 1000;
         params.flags =
             CASE_PRESERVED | UNICODE | CLEANUP_WHEN_MODIFIED | PURGE_ON_CLEANUP | CONTEXT_OF_HANDLE;
-        for (to, from) in params.system_name.iter_mut().zip(wide("LTF Cloud")) {
+        // Explorer writes any other name under the drive and leaves out the bar.
+        for (to, from) in params.system_name.iter_mut().zip(wide("NTFS")) {
             *to = from;
         }
         let shown = Box::into_raw(Box::new(Shown {
@@ -477,7 +478,13 @@ fn tell(system: *mut System, context: Context, to: *mut FileInfo) {
 extern "C" fn get_volume_info(system: *mut System, to: *mut VolumeInfo) -> Status {
     guarded(|| {
         let shown = shown(system);
-        let (total, free) = shown.files.space().unwrap_or((UNKNOWN_SIZE, UNKNOWN_SIZE));
+        let (total, free) = shown
+            .files
+            .space()
+            .map_or((UNKNOWN_SIZE, UNKNOWN_SIZE), |space| {
+                // Explorer leaves the bar out when nothing at all is free.
+                (space.total, space.free.max(UNIT))
+            });
         let to = unsafe { &mut *to };
         (to.total, to.free) = (total, free);
         to.label_length = (shown.label.len() * 2) as u16;

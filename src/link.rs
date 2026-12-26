@@ -53,7 +53,7 @@ pub enum Command {
 pub struct State {
     /// By the id of the sync.
     pub statuses: HashMap<String, Status>,
-    /// By the id of the account.
+    /// By `CloudDrive::key`.
     pub drives: HashMap<String, drive::Status>,
     pub paused: bool,
     /// Grows when there is new activity to read.

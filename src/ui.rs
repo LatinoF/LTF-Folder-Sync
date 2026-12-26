@@ -1047,7 +1047,7 @@ impl Component for MainWindow {
             } else {
                 page.unwrap_or(match wanted.as_str() {
                     "newaccount" | "addshare" | "addcloud" | "addmega" | "addonedrive"
-                    | "connected" => Page::Accounts,
+                    | "addgoogle" | "connected" => Page::Accounts,
                     "editdrive" => Page::Drives,
                     _ => Page::Folders,
                 })
@@ -1090,6 +1090,7 @@ impl Component for MainWindow {
                 ("addcloud", accounts::Kind::Nextcloud),
                 ("addmega", accounts::Kind::Mega),
                 ("addonedrive", accounts::Kind::OneDrive),
+                ("addgoogle", accounts::Kind::Google),
             ]
             .into_iter()
             .find(|(name, _)| *name == wanted)

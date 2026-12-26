@@ -1,4 +1,4 @@
-The logos of MEGA, Nextcloud, and Microsoft OneDrive come from Simple Icons
+The logos of MEGA, Nextcloud, Microsoft OneDrive, and Google Drive come from Simple Icons
 (https://simpleicons.org), released under CC0 1.0 Universal:
 https://github.com/simple-icons/simple-icons/blob/develop/LICENSE.md
 

@@ -272,7 +272,7 @@ fn show(
     let store =
         accounts::open_store(&want.account, &want.path, true).map_err(|error| error.text)?;
     if !want.path.is_empty() {
-        store.folders("").map_err(|error| match error.kind {
+        store.inside("").map_err(|error| match error.kind {
             Kind::Missing => format!("/{} is not in the account any more", want.path),
             _ => error.text,
         })?;

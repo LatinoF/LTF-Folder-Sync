@@ -1,3 +1,8 @@
+## v1.3.0 - 2026-12-26
+- **Type:** minor
+- **Description:** Google Drive, personal and Workspace, can be synced and shown as a drive, with its shared drives.
+- **Notes:** Google Docs, Sheets, Slides, and shortcuts are left out, as they have no content of their own. Google shows a warning at the sign-in, because it has not verified the app.
+
 ## v1.2.1 - 2026-12-26
 - **Type:** patch
 - **Description:** Each drive has a switch to turn it on and off, and the accounts are one line with labeled buttons beside the name.

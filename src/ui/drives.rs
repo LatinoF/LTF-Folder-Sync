@@ -178,7 +178,7 @@ impl MainWindow {
                 vec![
                     strong("No account yet"),
                     dim(
-                        "Add a Nextcloud, WebDAV, OneDrive, or MEGA account to show it as a drive.",
+                        "Add a Nextcloud, WebDAV, OneDrive, Google Drive, or MEGA account to show it as a drive.",
                     ),
                 ],
             )));

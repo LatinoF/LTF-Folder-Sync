@@ -7,7 +7,27 @@ const DARK: u32 = 101;
 const LIGHT: u32 = 111;
 const FRAMES: u32 = 8;
 
+/// The app's registration with Google, as its console gives it for download.
+/// Google does not allow it in a public repository: without the file, the app
+/// is built without Google Drive.
+fn google() {
+    println!("cargo:rerun-if-changed=google-client.json");
+    let Ok(text) = std::fs::read_to_string("google-client.json") else {
+        return;
+    };
+    let value = |name: &str| {
+        let rest = text.split_once(&format!("\"{name}\""))?.1;
+        rest.split('"').nth(1)
+    };
+    let (Some(id), Some(secret)) = (value("client_id"), value("client_secret")) else {
+        panic!("google-client.json is not the file of a desktop app");
+    };
+    println!("cargo:rustc-env=GOOGLE_CLIENT_ID={id}");
+    println!("cargo:rustc-env=GOOGLE_CLIENT_SECRET={secret}");
+}
+
 fn main() {
+    google();
     println!("cargo:rerun-if-changed=assets/app.ico");
     println!("cargo:rerun-if-changed=assets/tray");
     println!("cargo:rerun-if-changed=build.rs");

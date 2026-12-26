@@ -3,7 +3,7 @@
 # dependencies = ["wsgidav==4.3.*", "cheroot", "pycryptodome"]
 # ///
 """Servers for the tests that need one: a real WebDAV server (WsgiDAV), and
-stand-ins for Nextcloud, Microsoft Graph, and MEGA that follow their documentation.
+stand-ins for Nextcloud, Microsoft Graph, Google Drive, and MEGA that follow their documentation.
 
     uv run tests/servers.py cargo +stable-x86_64-pc-windows-msvc test --target x86_64-pc-windows-msvc -- --ignored
 
@@ -308,6 +308,176 @@ class Graph(Base):
         self.answer(200, self.show(item))
 
 
+class Google(Base):
+    """The part of Google Drive and its sign-in that the app uses. Its lists are a
+    moment behind, names can be there twice, and only the ids are unique."""
+    LATE = 0.4
+    items = {
+        "rootid": {"id": "rootid", "name": "My Drive", "mimeType": "application/vnd.google-apps.folder", "parents": [], "trashed": False},
+        "team": {"id": "team", "name": "Team", "mimeType": "application/vnd.google-apps.folder", "parents": [], "trashed": False},
+    }
+    for number, (id, name, kind, above) in enumerate([
+        ("odd", "odd", "application/vnd.google-apps.folder", "rootid"),
+        ("doc", "A document", "application/vnd.google-apps.document", "odd"),
+        ("link", "A link", "application/vnd.google-apps.shortcut", "odd"),
+        ("first", "twice.txt", "text/plain", "odd"),
+        ("second", "twice.txt", "text/plain", "odd"),
+        ("slash", "one/two.txt", "text/plain", "odd"),
+        ("only", "only", "application/vnd.google-apps.folder", "odd"),
+        ("hidden", "Hidden", "application/vnd.google-apps.spreadsheet", "only"),
+    ]):
+        items[id] = {"id": id, "name": name, "mimeType": kind, "parents": [above], "trashed": False, "createdTime": f"2020-01-0{number + 1}T00:00:00Z", "modifiedTime": "2020-01-01T00:00:00Z"}
+    # What lists say: earlier states with the time until which they are shown.
+    old, data, sessions, codes, access, ids = {}, {}, {}, {}, set(), set()
+    data.update(first=b"first", second=b"second", slash=b"slash")
+    count = 0
+
+    def refuse(self, status, reason):
+        self.answer(status, {"error": {"code": status, "message": reason, "errors": [{"reason": reason}]}})
+
+    def change(self, item, **new):
+        Google.old.setdefault(item["id"], []).append((time.time() + self.LATE, dict(item) if item.get("name") else None))
+        item.update(new)
+        Google.items[item["id"]] = item
+
+    def listed(self):
+        for id, item in Google.items.items():
+            earlier = [state for until, state in Google.old.get(id, []) if until > time.time()]
+            shown = earlier[0] if earlier else item
+            if shown:
+                yield shown
+
+    def trashed(self, item):
+        while item:
+            if item["trashed"]:
+                return True
+            item = Google.items.get(item["parents"][0]) if item["parents"] else None
+        return False
+
+    def show(self, item):
+        view = {**item, "trashed": self.trashed(item)}
+        if item["id"] in Google.data:
+            view["size"] = str(len(Google.data[item["id"]]))
+        return self.answer(200, view)
+
+    def write(self, id, body, content):
+        item = Google.items.get(id) if id else None
+        if not item:
+            if body["id"] in Google.items:
+                return self.refuse(409, "fileIdInUse")
+            assert body["id"] in Google.ids and Google.items[body["parents"][0]]
+            item = {"id": body["id"], "trashed": False, "createdTime": stamp() + body["id"], "mimeType": "application/octet-stream"}
+        Google.data[item["id"]] = content
+        self.change(item, modifiedTime=stamp(), md5Checksum=hashlib.md5(content).hexdigest(), size=str(len(content)))
+        item.update({key: body[key] for key in ("name", "parents", "modifiedTime") if key in body})
+        return self.show(item)
+
+    def handle_it(self):
+        base = f"http://127.0.0.1:{self.server.server_port}"
+        address = urllib.parse.urlsplit(self.path)
+        query = dict(urllib.parse.parse_qsl(address.query))
+        path = urllib.parse.unquote(address.path)
+        if path == "/auth":
+            assert query["code_challenge_method"] == "S256" and query["access_type"] == "offline" and query["client_id"] == "client"
+            code = "4/" + uuid.uuid4().hex
+            Google.codes[code] = (query["code_challenge"], query["redirect_uri"])
+            return self.answer(302, Location=f"{query['redirect_uri']}/?" + urllib.parse.urlencode({"state": query["state"], "code": code, "scope": query["scope"]}))
+        if path == "/token":
+            form = dict(urllib.parse.parse_qsl(self.body.decode()))
+            assert (form["client_id"], form["client_secret"]) == ("client", "secret")
+            reply = {"access_token": uuid.uuid4().hex, "expires_in": 3600, "scope": "https://www.googleapis.com/auth/drive"}
+            if form["grant_type"] == "authorization_code":
+                proof = base64.urlsafe_b64encode(hashlib.sha256(form["code_verifier"].encode()).digest()).decode().rstrip("=")
+                if (proof, form["redirect_uri"]) != Google.codes.pop(form["code"]):
+                    return self.answer(400, {"error": "invalid_grant"})
+                reply["refresh_token"] = "1//lasting"
+            elif form["refresh_token"] != "1//lasting":
+                return self.answer(400, {"error": "invalid_grant"})
+            Google.access.add(reply["access_token"])
+            return self.answer(200, reply)
+        if path.startswith("/session/"):
+            session = Google.sessions.get(path)
+            if not session:
+                return self.answer(404)
+            if self.command == "DELETE":
+                return self.answer(499)
+            asked = re.fullmatch(r"bytes (?:(\d+)-(\d+)|\*)/(\d+)", self.headers["Content-Range"])
+            if asked[1]:
+                assert int(asked[1]) == len(session["data"]) and int(asked[2]) - int(asked[1]) + 1 == len(self.body)
+                session["parts"] += 1
+                # Half of the second part gets lost.
+                if session["parts"] == 2:
+                    session["data"] += self.body[:262144]
+                    return self.answer(503)
+                session["data"] += self.body
+            if len(session["data"]) == int(asked[3]):
+                return self.write(session["id"], session["body"], session["data"])
+            assert len(session["data"]) % 262144 == 0
+            if session["data"]:
+                return self.answer(308, Range=f"bytes=0-{len(session['data']) - 1}")
+            return self.answer(308)
+        if self.headers.get("Authorization", "")[7:] not in Google.access:
+            return self.refuse(401, "authError")
+        Google.count += 1
+        if Google.count % 61 == 0:
+            return self.refuse(403, "userRateLimitExceeded")
+        if path == "/drive/v3/about":
+            return self.answer(200, {"user": {"emailAddress": "user@example.com"}, "storageQuota": {"limit": "10000000000", "usage": "1000000000"}})
+        if path == "/drive/v3/drives":
+            return self.answer(200, {"drives": [{"id": "team", "name": "Team"}]})
+        if path == "/drive/v3/files/generateIds":
+            new = [uuid.uuid4().hex for _ in range(int(query["count"]))]
+            Google.ids.update(new)
+            return self.answer(200, {"ids": new})
+        assert query["supportsAllDrives"] == "true"
+        upload = re.fullmatch(r"/upload/drive/v3/files(?:/(.+))?", path)
+        if upload and query["uploadType"] == "resumable":
+            name = f"/session/{uuid.uuid4().hex}"
+            Google.sessions[name] = {"id": upload[1], "body": json.loads(self.body), "data": b"", "parts": 0}
+            return self.answer(200, Location=base + name)
+        if upload:
+            line = re.fullmatch(r"multipart/related; boundary=(\w+)", self.headers["Content-Type"])[1].encode()
+            first, second = self.body.removeprefix(b"--" + line).removesuffix(b"\r\n--" + line + b"--\r\n").split(b"\r\n--" + line + b"\r\n", 1)
+            return self.write(upload[1], json.loads(first.split(b"\r\n\r\n", 1)[1]), second.split(b"\r\n\r\n", 1)[1])
+        if path == "/drive/v3/files" and self.command == "POST":
+            body = json.loads(self.body)
+            if body["id"] in Google.items:
+                return self.refuse(409, "fileIdInUse")
+            assert body["id"] in Google.ids
+            self.change({"id": body["id"]}, **body, trashed=False, createdTime=stamp() + body["id"], modifiedTime=stamp())
+            return self.show(Google.items[body["id"]])
+        if path == "/drive/v3/files":
+            asked = re.fullmatch(r"'(\w+)' in parents and trashed=false(?: and name='(.*)')?", query["q"])
+            wanted = asked[2] and re.sub(r"\\(.)", r"\1", asked[2])
+            assert ("driveId" in query) == (asked[1] == "team" or self.within(asked[1], "team"))
+            found = [item for item in self.listed() if asked[1] in item["parents"] and not self.trashed(item) and wanted in (None, item["name"])]
+            start = int(query.get("pageToken") or 0)
+            page = {"files": found[start:start + 3]}
+            if start + 3 < len(found):
+                page["nextPageToken"] = str(start + 3)
+            return self.answer(200, page)
+        item = Google.items.get({"root": "rootid"}.get(path.rpartition("/")[2], path.rpartition("/")[2]))
+        if not item:
+            return self.refuse(404, "notFound")
+        if query.get("alt") == "media":
+            if item["id"] not in Google.data:
+                return self.refuse(403, "fileNotDownloadable")
+            return self.content(Google.data[item["id"]])
+        if self.command == "PATCH":
+            body = json.loads(self.body)
+            if "addParents" in query:
+                assert item["parents"] == [query["removeParents"]] and Google.items[query["addParents"]]
+                body["parents"] = [query["addParents"]]
+            self.change(item, **{"modifiedTime": stamp(), **body})
+        self.show(item)
+
+    def within(self, id, above):
+        while id:
+            if id == above:
+                return True
+            id = next(iter(Google.items[id]["parents"]), None) if id in Google.items else None
+        return False
+
 def b64(data):
     return base64.urlsafe_b64encode(data).decode().rstrip("=")
 
@@ -438,12 +608,18 @@ dav = wsgi.Server(("127.0.0.1", 0), WsgiDAVApp({
 dav.prepare()
 threading.Thread(target=dav.serve, daemon=True).start()
 graph = serve(Graph)
+google = serve(Google)
 environment = {
     "TEST_FOLDER": str(root),
     "TEST_WEBDAV": f"http://127.0.0.1:{dav.bind_addr[1]}/dav",
     "TEST_NEXTCLOUD": serve(Nextcloud),
     "LTF_GRAPH_URL": graph + "/graph",
     "LTF_LOGIN_URL": graph,
+    "LTF_GOOGLE_API": google,
+    "LTF_GOOGLE_LOGIN": google + "/auth",
+    "LTF_GOOGLE_TOKEN": google + "/token",
+    "LTF_GOOGLE_CLIENT": "client",
+    "LTF_GOOGLE_SECRET": "secret",
     "LTF_MEGA_URL": serve(Mega) + "/",
 }
 try:

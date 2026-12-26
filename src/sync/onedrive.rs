@@ -1,14 +1,13 @@
 //! OneDrive, personal and for work or school, through Microsoft Graph.
 
 use super::http::{self, SHORT, encode, encode_path, send, time_for};
+use super::oauth;
 use super::{
     Control, Entry, Error, Kind, Listing, Mark, Result, Rules, Skipped, Space, Store, crawl, join,
     name, parent,
 };
-use base64::prelude::{BASE64_URL_SAFE_NO_PAD, Engine};
 use reqwest::blocking::{Client, RequestBuilder, Response};
 use serde_json::{Value, json};
-use std::io::{BufRead, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -574,51 +573,35 @@ pub fn sign_in(
     control: &Control,
     open: impl Fn(&str),
 ) -> Result<Login> {
-    use ring::digest::{SHA256, digest};
     let client = http::client(false)?;
-    let failed = |_| Error::other("The browser could not be waited for");
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(failed)?;
-    listener.set_nonblocking(true).map_err(failed)?;
-    let port = listener.local_addr().map_err(failed)?.port();
-    let redirect = format!("http://localhost:{port}");
-    let state = super::unique();
-    let verifier: String = (0..4).map(|_| super::unique()).collect();
-    let challenge = BASE64_URL_SAFE_NO_PAD.encode(digest(&SHA256, verifier.as_bytes()));
-    let query = [
-        ("client_id", client_id),
-        ("response_type", "code"),
-        ("redirect_uri", &redirect),
-        ("response_mode", "query"),
-        ("scope", SCOPES),
-        ("state", &state),
-        ("code_challenge", &challenge),
-        ("code_challenge_method", "S256"),
-        ("prompt", "select_account"),
-    ];
-    let query = query
-        .map(|(name, value)| format!("{name}={}", encode(value)))
-        .join("&");
-    open(&format!("{}/authorize?{query}", authority(tenant)));
-
-    let end = Instant::now() + Duration::from_secs(15 * 60);
-    let code = loop {
-        if Instant::now() > end {
-            return Err(Error::other("Nobody signed in within 15 minutes"));
-        }
-        let Ok((stream, _)) = listener.accept() else {
-            control.sleep(Duration::from_millis(200))?;
-            continue;
-        };
-        if let Some(answer) = answer_browser(stream, &state) {
-            break answer?;
-        }
-    };
+    let start = format!("{}/authorize", authority(tenant));
+    let granted = oauth::ask(
+        control,
+        open,
+        |request| {
+            oauth::address(
+                &start,
+                &[
+                    ("client_id", client_id),
+                    ("response_type", "code"),
+                    ("redirect_uri", request.redirect),
+                    ("response_mode", "query"),
+                    ("scope", SCOPES),
+                    ("state", request.state),
+                    ("code_challenge", request.challenge),
+                    ("code_challenge_method", "S256"),
+                    ("prompt", "select_account"),
+                ],
+            )
+        },
+        refusal,
+    )?;
     let form = [
         ("client_id", client_id),
         ("grant_type", "authorization_code"),
-        ("code", &code),
-        ("redirect_uri", &redirect),
-        ("code_verifier", &verifier),
+        ("code", granted.code.as_str()),
+        ("redirect_uri", &granted.redirect),
+        ("code_verifier", &granted.verifier),
         ("scope", SCOPES),
     ];
     let (access, _, refresh) = token(&client, tenant, &form)?;
@@ -637,54 +620,4 @@ pub fn sign_in(
         .unwrap_or("OneDrive")
         .to_owned();
     Ok(Login { user, refresh })
-}
-
-/// Reads what the browser brings back. `None` for something else, such as
-/// its question for an icon.
-fn answer_browser(stream: std::net::TcpStream, state: &str) -> Option<Result<String>> {
-    stream.set_nonblocking(false).ok()?;
-    stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
-    let mut line = String::new();
-    std::io::BufReader::new(std::io::Read::take(&stream, 16_384))
-        .read_line(&mut line)
-        .ok()?;
-    let query = line
-        .split_whitespace()
-        .nth(1)?
-        .split_once('?')
-        .map_or("", |(_, query)| query)
-        .to_owned();
-    let value = |wanted: &str| {
-        query.split('&').find_map(|part| {
-            let (name, value) = part.split_once('=')?;
-            (name == wanted).then(|| http::decode(&value.replace('+', " ")))
-        })
-    };
-    let ours = value("state").as_deref() == Some(state);
-    let result = match (value("code"), value("error")) {
-        (Some(code), _) if ours => Some(Ok(code)),
-        (_, Some(error)) if ours => Some(Err(refusal(
-            &json!({"error": error, "error_description": value("error_description")}),
-        ))),
-        _ => None,
-    };
-    let text = match &result {
-        Some(Ok(_)) => "You are signed in. You can close this page.",
-        Some(Err(_)) => "The sign-in did not work. LTF Folder Sync shows why.",
-        None => "",
-    };
-    let page = format!(
-        "<!doctype html><meta charset=utf-8><title>LTF Folder Sync</title><body style=\"font-family:Segoe UI,sans-serif;text-align:center;margin-top:20vh\">{text}"
-    );
-    let head = if result.is_some() {
-        "200 OK"
-    } else {
-        "404 Not Found"
-    };
-    let _ = write!(
-        &stream,
-        "HTTP/1.1 {head}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
-        page.len()
-    );
-    result
 }

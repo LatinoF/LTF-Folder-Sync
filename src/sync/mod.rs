@@ -3,9 +3,11 @@
 //! kind of place where files can be.
 
 pub mod baseline;
+pub mod google;
 pub mod http;
 pub mod local;
 pub mod mega;
+pub mod oauth;
 pub mod onedrive;
 pub mod plan;
 pub mod run;
@@ -168,6 +170,10 @@ impl Listing {
                     None => {
                         self.entries.insert(key, entry);
                         return true;
+                    }
+                    // Google Drive allows that.
+                    Some(other) if other.path == entry.path => {
+                        Some("Another file here has the same name".to_owned())
                     }
                     Some(_) => Some("Another name differs only in upper and lower case".to_owned()),
                 }

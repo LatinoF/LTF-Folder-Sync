@@ -2,7 +2,7 @@
 //! are encrypted for the current Windows user.
 
 use crate::sync::local::{self, Local};
-use crate::sync::{Control, Error, Result, Store, mega, onedrive, unique, webdav};
+use crate::sync::{Control, Error, Result, Store, google, mega, onedrive, unique, webdav};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -15,15 +15,17 @@ pub enum Kind {
     WebDav,
     OneDrive,
     Mega,
+    Google,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 5] = [
+    pub const ALL: [Kind; 6] = [
         Kind::Share,
         Kind::Nextcloud,
         Kind::WebDav,
         Kind::OneDrive,
         Kind::Mega,
+        Kind::Google,
     ];
 
     pub fn name(self) -> &'static str {
@@ -33,6 +35,7 @@ impl Kind {
             Kind::WebDav => "WebDAV",
             Kind::OneDrive => "OneDrive",
             Kind::Mega => "MEGA",
+            Kind::Google => "Google Drive",
         }
     }
 }
@@ -82,7 +85,9 @@ impl Account {
         match self.kind {
             Kind::Share => server.to_owned(),
             Kind::Nextcloud | Kind::WebDav => format!("{} ({server})", self.kind.name()),
-            Kind::OneDrive | Kind::Mega => format!("{} ({})", self.kind.name(), self.user),
+            Kind::OneDrive | Kind::Mega | Kind::Google => {
+                format!("{} ({})", self.kind.name(), self.user)
+            }
         }
     }
 }
@@ -291,6 +296,11 @@ pub fn sign_in(form: SignIn, control: &Control) -> Result<()> {
             account.user = login.user;
             login.refresh
         }
+        Kind::Google => {
+            let login = google::sign_in(control, browser)?;
+            account.user = login.user;
+            login.refresh
+        }
         Kind::Mega => {
             let session = mega::sign_in(&account.user, &password, &code)?;
             account.user = account.user.to_lowercase();
@@ -383,6 +393,7 @@ pub fn open_store(account: &str, path: &str, keep: bool) -> Result<Box<dyn Store
             };
             Box::new(onedrive::OneDrive::new(tokens, path)?)
         }
+        Kind::Google => Box::new(google::Google::new(secret, path)?),
         Kind::Mega => Box::new(mega::Mega::new(&secret, path)?),
     })
 }

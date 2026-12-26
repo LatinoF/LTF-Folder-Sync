@@ -745,6 +745,185 @@ fn onedrive_server() {
     );
 }
 
+/// With a real account, in a new folder of it that is thrown away at the end.
+/// The page to sign in on is written to the file in `LTF_GOOGLE_PAGE`.
+#[test]
+#[ignore = "needs a Google account and somebody to sign in"]
+fn google_account() {
+    let file = std::env::var("LTF_GOOGLE_PAGE").expect("set LTF_GOOGLE_PAGE");
+    let ask = || {
+        google::sign_in(&Control::default(), |page| {
+            std::fs::write(&file, page).unwrap()
+        })
+    };
+    // Each page waits for 15 minutes.
+    let login = (0..4).find_map(|_| match ask() {
+        Err(error) if error.text.starts_with("Nobody") => None,
+        done => Some(done.unwrap()),
+    });
+    let login = login.expect("nobody signed in");
+    let open = |root: &str| google::Google::new(login.refresh.clone(), root).unwrap();
+    let top = format!("LTF Folder Sync test {}", unique());
+    let control = Arc::default();
+    let step = |name: &str, work: &dyn Fn()| {
+        let start = std::time::Instant::now();
+        let good = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).is_ok();
+        let state = if good { "ok" } else { "FAIL" };
+        println!("{state} {name}, {:.0?}", start.elapsed());
+        good
+    };
+    let mut good = step("space and folders", &|| {
+        let space = open("").space().unwrap();
+        let folders = open("").folders("").unwrap();
+        let shared = folders.iter().any(|one| one == google::SHARED);
+        println!(
+            "size known: {}, folders: {}, shared drives: {shared}, shown: {}",
+            space.is_some(),
+            folders.len(),
+            open("").inside("").unwrap().len()
+        );
+    });
+    good &= step("store", &|| exercise(&open(&format!("{top}/store")), true));
+    good &= step("drive", &|| {
+        let place = format!("{top}/drive");
+        drive::exercise(Box::new(open(&place)), &|| Box::new(open(&place)));
+    });
+    good &= step("large file", &|| {
+        let folder = tempfile::tempdir().unwrap();
+        let (from, to) = (folder.path().join("from"), folder.path().join("to"));
+        let large: Vec<u8> = (0..25_000_000u32).map(|at| (at % 251) as u8).collect();
+        std::fs::write(&from, &large).unwrap();
+        let store = open(&format!("{top}/large"));
+        store.make_root().unwrap();
+        store
+            .put("it's \\ here", &from, 1_700_000_000, None, &control)
+            .unwrap();
+        let entry = store.single("it's \\ here").unwrap();
+        assert_eq!(
+            (entry.mark.size, entry.mark.time),
+            (25_000_000, 1_700_000_000)
+        );
+        store.get(&entry, &to, &control).unwrap();
+        assert!(std::fs::read(&to).unwrap() == large);
+        // Lists leave out such a name, so cleaning up would not find it.
+        store.delete(&entry).unwrap();
+    });
+    good &= step("cleaning up", &|| {
+        let store = open(&top);
+        let listing = store.list(&Rules::default(), &control).unwrap();
+        let mut all: Vec<_> = listing.entries.into_values().collect();
+        // What is deepest goes first.
+        all.sort_by_key(|entry| std::cmp::Reverse(entry.path.matches('/').count()));
+        for entry in &all {
+            store.delete(entry).unwrap();
+        }
+        let whole = open("");
+        whole.delete(&whole.single(&top).unwrap()).unwrap();
+    });
+    let taken_back = reqwest::blocking::Client::new()
+        .post("https://oauth2.googleapis.com/revoke")
+        .form(&[("token", &login.refresh)])
+        .send();
+    println!("access taken back: {}", taken_back.unwrap().status());
+    assert!(good);
+}
+
+#[test]
+#[ignore = "needs tests/servers.py"]
+fn google_server() {
+    server("LTF_GOOGLE_API");
+    let browser = |page: &str| {
+        let page = page.to_owned();
+        std::thread::spawn(move || reqwest::blocking::get(page).unwrap().text().unwrap());
+    };
+    let login = google::sign_in(&Control::default(), browser).unwrap();
+    assert_eq!(login.user, "user@example.com");
+    let open = |root: &str| google::Google::new(login.refresh.clone(), root).unwrap();
+    exercise(&open("new/folder"), true);
+    exercise(&open("Shared drives/Team/new"), true);
+    shake_remote(&|root| Box::new(open(root)), "g");
+    drive::exercise(Box::new(open("drive")), &|| Box::new(open("drive")));
+    drive::exercise(Box::new(open("Shared drives/Team/drive")), &|| {
+        Box::new(open("Shared drives/Team/drive"))
+    });
+    assert_eq!(
+        open("").space().unwrap(),
+        Some(Space::new(10_000_000_000, 1_000_000_000, 9_000_000_000))
+    );
+    assert_eq!(open("Shared drives/Team").space().unwrap(), None);
+
+    // Shared drives are there to choose, but not in the whole account.
+    let whole = open("");
+    assert!(whole.folders("").unwrap().contains(&"Shared drives".into()));
+    assert!(
+        whole
+            .inside("")
+            .unwrap()
+            .iter()
+            .all(|one| one.path != "Shared drives")
+    );
+    assert_eq!(open("Shared drives").folders("").unwrap(), ["Team"]);
+    assert!(open("Shared drives").inside("").is_err());
+    let none = open("Shared drives/Other").inside("").unwrap_err();
+    assert_eq!(none.kind, Kind::Missing);
+
+    // Sent in several parts, one of which arrives only by half.
+    let folder = tempfile::tempdir().unwrap();
+    let (from, to) = (folder.path().join("from"), folder.path().join("to"));
+    let large: Vec<u8> = (0..25_000_000u32).map(|at| (at % 251) as u8).collect();
+    std::fs::write(&from, &large).unwrap();
+    let store = open("large");
+    let control = Arc::default();
+    store.make_root().unwrap();
+    store
+        .put("it's \\ here", &from, 1_700_000_000, None, &control)
+        .unwrap();
+    let entry = store.single("it's \\ here").unwrap();
+    assert_eq!(
+        (entry.mark.size, entry.mark.time),
+        (25_000_000, 1_700_000_000)
+    );
+    store.get(&entry, &to, &control).unwrap();
+    assert!(std::fs::read(&to).unwrap() == large);
+    // Documents and links are not files, and the older of two is the one.
+    let odd = open("odd");
+    let listing = odd.list(&Rules::default(), &control).unwrap();
+    let mut names: Vec<_> = listing.entries.values().map(|one| &one.path).collect();
+    names.sort();
+    assert_eq!(names, ["only", "twice.txt"]);
+    let mut told: Vec<_> = listing
+        .skipped
+        .iter()
+        .map(|one| (one.path.as_str(), one.reason.is_some()))
+        .collect();
+    told.sort();
+    assert_eq!(
+        told,
+        [
+            ("A document", false),
+            ("A link", false),
+            ("one_two.txt", true),
+            ("only/Hidden", false),
+            ("twice.txt", true)
+        ]
+    );
+    let twice = odd.single("twice.txt").unwrap();
+    assert_eq!(odd.read(&twice, 0, 10).unwrap(), b"first");
+    assert_eq!(odd.inside("").unwrap().len(), 2);
+    // A folder with something that is not shown stays.
+    let only = odd.single("only").unwrap();
+    assert_eq!(
+        odd.delete(&only).unwrap_err().text,
+        "The folder is not empty"
+    );
+    // Wrong permissions are told apart from being offline.
+    let wrong = google::Google::new("1//other".into(), "").unwrap();
+    assert_eq!(
+        wrong.inside("").unwrap_err().text,
+        "Google wants you to sign in again"
+    );
+}
+
 #[test]
 fn an_account_over_its_limit_is_full() {
     let space = Space::new(10, 384, 0);

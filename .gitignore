@@ -2,3 +2,5 @@
 .env
 *.log
 *.nfo
+google-client.json
+client_secret*.json

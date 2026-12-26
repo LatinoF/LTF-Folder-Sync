@@ -2,6 +2,7 @@
 //! to go on without the window. It has no user interface of its own; see
 //! `link`.
 
+use crate::drive::Drives;
 use crate::engine::Engine;
 use crate::events::{self, AppEvent};
 use crate::link::{self, Command, State};
@@ -35,6 +36,8 @@ const SYNC_TIMER: usize = 5;
 const PROGRESS_TIMER: usize = 6;
 /// Turns the tray icon while a sync runs.
 const SPIN_TIMER: usize = 7;
+/// Shows how the drives are doing.
+const DRIVES_TIMER: usize = 8;
 
 struct Background {
     hwnd: HWND,
@@ -48,6 +51,9 @@ struct Background {
     opening: Option<std::process::Child>,
     update: Option<update::Release>,
     engine: Engine,
+    drives: Drives,
+    /// The state of the drives is shown soon.
+    drives_changed: bool,
     /// The sign-in that waits for the browser.
     signing_in: Option<Arc<Control>>,
     /// The frame of the turning tray icon, while it turns.
@@ -97,10 +103,13 @@ pub fn run(by_windows: bool) {
         opening: None,
         update: None,
         engine,
+        drives: Drives::default(),
+        drives_changed: false,
         signing_in: None,
         frame: None,
     };
     background.state.accounts = accounts::list();
+    background.drives.configure(&background.settings.drives);
     background.show_tray();
     PAUSED.set(background.engine.paused);
     // Drives and the network may not be ready right after signing in.
@@ -130,6 +139,7 @@ pub fn run(by_windows: bool) {
     // need threads to end, and Windows starts none by then.
     if let Some(mut background) = BACKGROUND.take() {
         background.engine.shut_down();
+        background.drives.shut_down();
     }
 }
 
@@ -202,6 +212,7 @@ unsafe extern "system" fn procedure(
                 && let Some(background) = background.as_mut()
             {
                 background.engine.shut_down();
+                background.drives.shut_down();
             }
         }),
         WM_DESTROY => unsafe { PostQuitMessage(0) },
@@ -259,11 +270,20 @@ impl Background {
                 self.state.signing_in = false;
                 self.state.accounts = accounts::list();
                 match result {
-                    Ok(()) => self.state.signed_in += 1,
+                    Ok(()) => {
+                        self.state.signed_in += 1;
+                        self.drives.renew();
+                    }
                     Err(error) if error.kind == crate::sync::Kind::Stopped => {}
                     Err(error) => self.state.sign_in_error = error.text,
                 }
                 self.release_memory_soon();
+            }
+            // Every file reports something: not more often than anybody can read.
+            AppEvent::Drives => {
+                if !std::mem::replace(&mut self.drives_changed, true) {
+                    unsafe { SetTimer(self.hwnd, DRIVES_TIMER, 300, None) };
+                }
             }
             AppEvent::Shares(server, found) => self.state.shares = Some((server, found)),
             AppEvent::Folders(place, folders) => {
@@ -286,6 +306,10 @@ impl Background {
                     PROGRESS_TIMER => {
                         self.engine.progress();
                         self.show_syncs();
+                    }
+                    DRIVES_TIMER => {
+                        self.drives_changed = false;
+                        self.state.drives = self.drives.statuses();
                     }
                     MEMORY_TIMER => release_memory(),
                     ALONE_TIMER if self.window.is_null() => self.exit(),
@@ -313,6 +337,8 @@ impl Background {
             }
             Command::Settings(settings) => {
                 self.engine.configure(&settings);
+                self.drives.configure(&settings.drives);
+                self.state.drives = self.drives.statuses();
                 self.settings = *settings;
                 self.schedule();
             }
@@ -530,6 +556,7 @@ impl Background {
         }
         tray::remove(self.hwnd);
         self.engine.shut_down();
+        self.drives.shut_down();
         unsafe { DestroyWindow(self.hwnd) };
     }
 
@@ -578,6 +605,10 @@ impl Background {
     /// Puts the downloaded version in place and starts it as this one is now:
     /// with the window if it is open, otherwise in the tray.
     fn restart_into_update(&mut self, downloaded: &std::path::Path) -> Result<(), String> {
+        // The drives go away for a moment, which would damage such a file.
+        if self.drives.busy() {
+            return Err("A file on a drive is being written: install the update after that".into());
+        }
         let app = std::env::current_exe().map_err(|_| "Cannot locate the app to update it")?;
         update::install(downloaded, &app)?;
         let mut command = std::process::Command::new(&app);

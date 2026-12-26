@@ -2,8 +2,8 @@
 
 use super::http::{self, SHORT, encode, encode_path, send, time_for};
 use super::{
-    Control, Entry, Error, Kind, Listing, Mark, Result, Rules, Skipped, Store, crawl, join, name,
-    parent,
+    Control, Entry, Error, Kind, Listing, Mark, Result, Rules, Skipped, Space, Store, crawl, join,
+    name, parent,
 };
 use base64::prelude::{BASE64_URL_SAFE_NO_PAD, Engine};
 use reqwest::blocking::{Client, RequestBuilder, Response};
@@ -126,6 +126,19 @@ fn mark(item: &Value) -> Mark {
             .map_or(0, |time| time.timestamp()),
         tag: item["cTag"].as_str().unwrap_or_default().to_owned(),
     }
+}
+
+/// Notebooks and links to files of others are neither files nor folders here.
+fn entry(folder: &str, item: &Value) -> Option<Entry> {
+    if item["package"].is_object() || item["remoteItem"].is_object() {
+        return None;
+    }
+    Some(Entry {
+        path: join(folder, item["name"].as_str().unwrap_or_default()),
+        dir: item["folder"].is_object(),
+        mark: mark(item),
+        id: item["id"].as_str().unwrap_or_default().to_owned(),
+    })
 }
 
 fn date(time: i64) -> String {
@@ -481,6 +494,59 @@ impl Store for OneDrive {
     fn rename(&self, entry: &Entry, to: &str) -> Result<Mark> {
         self.verify(&entry.path, Some(entry), &Control::default())?;
         Ok(mark(&self.patch(&entry.id, &json!({"name": name(to)}))?))
+    }
+
+    fn inside(&self, path: &str) -> Result<Vec<Entry>> {
+        let url = self.url(path, &format!("/children?$top=999&$select={FIELDS}"));
+        let items = self.children(url, &Control::default())?;
+        Ok(items.iter().filter_map(|item| entry(path, item)).collect())
+    }
+
+    fn single(&self, path: &str) -> Result<Entry> {
+        entry(parent(path), &self.stat(path, &Control::default())?)
+            .ok_or_else(|| Error::new(Kind::Missing, "Not found"))
+    }
+
+    fn read(&self, entry: &Entry, start: u64, length: u64) -> Result<Vec<u8>> {
+        let url = format!(
+            "{}/me/drive/items/{}/content",
+            self.graph,
+            encode(&entry.id)
+        );
+        let answer = self.send(&Control::default(), |client| {
+            Ok(client
+                .get(&url)
+                .header("Range", http::range(start, length))
+                .timeout(time_for(length)))
+        })?;
+        http::part_of(answer, start, length)
+    }
+
+    fn shift(&self, entry: &Entry, to: &str) -> Result<()> {
+        if !entry.dir {
+            self.verify(&entry.path, Some(entry), &Control::default())?;
+        }
+        let mut body = json!({"name": name(to)});
+        if parent(to) != parent(&entry.path) {
+            let above = self.stat(parent(to), &Control::default())?;
+            body["parentReference"] = json!({"id": above["id"]});
+        }
+        self.patch(&entry.id, &body).map(|_| ())
+    }
+
+    fn space(&self) -> Result<Option<Space>> {
+        let url = format!("{}/me/drive?$select=quota", self.graph);
+        let drive = Self::json(self.send(&Control::default(), |client| {
+            Ok(client.get(&url).timeout(SHORT))
+        })?)?;
+        let quota = &drive["quota"];
+        Ok(quota["total"]
+            .as_u64()
+            .filter(|total| *total > 0)
+            .map(|total| Space {
+                total,
+                free: quota["remaining"].as_u64().unwrap_or_default().min(total),
+            }))
     }
 
     /// OneDrive for Business writes its own properties into Office files

@@ -4,7 +4,7 @@
 
 # LTF Folder Sync
 
-**Keeps folders in sync between this PC, network shares, Nextcloud, WebDAV, OneDrive, and MEGA.**
+**Keeps folders in sync between this PC, network shares, Nextcloud, WebDAV, OneDrive, and MEGA, and shows the clouds as drives.**
 
 [![Release](https://img.shields.io/github/v/release/LatinoF/LTF-Folder-Sync?style=flat-square)](https://github.com/LatinoF/LTF-Folder-Sync/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
@@ -24,6 +24,7 @@
 - **Three kinds of sync**: two-way, mirror (the second folder becomes an exact copy), and backup (copies, never deletes).
 - **Many places**: folders on this PC, network drives, shared folders on a NAS or another PC, Nextcloud, any WebDAV server, OneDrive (personal, work, or school), and MEGA.
 - **Easy accounts**: pick a service, sign in, and add a sync right away. It lists the shares of a server, and spots a Nextcloud server entered as WebDAV.
+- **Clouds as drives**: give OneDrive, MEGA, Nextcloud, or WebDAV a drive letter, with the real size of the account and all of its files. Open, add, change, rename, and delete them in Explorer and any program.
 - **When you want**: on every change, every few minutes to once a day, or only by hand. Each sync can be turned off with its switch. It goes on in the tray, where the sync arrows turn while a sync runs.
 - **Your view**: show the syncs as a table, tiles, or rows, with the buttons at the top of the page.
 - **Nothing lost by mistake**: a change wins over a deletion, a file changed on both sides is kept twice, a folder that is not there is never taken as "everything was deleted", and unusually many deletions wait for you to agree. Files deleted or replaced on this PC or on a share are kept for 30 days.
@@ -35,6 +36,8 @@
 
 ![Edit a sync](docs/images/editor.png)
 
+![Accounts](docs/images/accounts.png)
+
 ![Add an account](docs/images/add-account.png)
 
 ![Activity](docs/images/activity.png)
@@ -44,6 +47,20 @@
 - **OneDrive**: click *Sign in with Microsoft* and approve in your browser; personal, work, and school accounts work. Some companies only allow apps from a verified publisher, so a work account may need its admin's approval. Under *Use my own app registration* you can sign in through an app of your own in [Microsoft Entra](https://entra.microsoft.com) instead: platform *Mobile and desktop applications* with the redirect address `http://localhost`, and the delegated Microsoft Graph permissions `Files.ReadWrite`, `User.Read`, and `offline_access`.
 - **Nextcloud** creates an app password when you sign in in the browser. It can be revoked in Nextcloud under *Security*.
 - **MEGA** keeps a session, not your password. The first sign-in can take a minute, as MEGA asks for a small proof of work.
+
+## Drives
+
+Choose a letter for an account on the **Accounts** page. This needs [WinFsp](https://winfsp.dev/rel/), a free driver that is installed once.
+
+- Files are downloaded when they are opened, and only the parts that are read.
+- Changes are kept on this PC first and uploaded a moment after the file is closed. What was not uploaded yet waits, also through a restart. The Accounts page shows how many files wait.
+- When somebody else changed the same file in the meantime, both versions are kept.
+- Changes made elsewhere show up within about 30 seconds, or after a refresh.
+- Deleted files go to the recycle bin of the service and not to the one of Windows. A plain WebDAV server may have none.
+- The drive is there while the app runs. An account that does not tell its size shows 1 TB.
+- Shared folders of others and notebooks in OneDrive are not shown.
+
+Drives use WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos, https://github.com/winfsp/winfsp.
 
 ## Limits
 
@@ -66,7 +83,7 @@ New versions can be installed from **Settings > General**, or automatically.
 cargo build --release --target x86_64-pc-windows-msvc
 ```
 
-This needs Rust with the `x86_64-pc-windows-msvc` target, Visual C++ Build Tools, and the Windows SDK. `uv run tests/servers.py cargo test server -- --ignored` tests the WebDAV, Nextcloud, OneDrive, and MEGA code against local stand-ins.
+This needs Rust with the `x86_64-pc-windows-msvc` target, Visual C++ Build Tools, and the Windows SDK. `uv run tests/servers.py cargo test server -- --ignored` tests the WebDAV, Nextcloud, OneDrive, and MEGA code against local stand-ins, and `uv run tests/servers.py python tests/drives.py` a whole drive.
 
 ## License
 

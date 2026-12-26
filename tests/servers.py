@@ -57,6 +57,16 @@ class Base(http.server.BaseHTTPRequestHandler):
 
     do_GET = do_PUT = do_POST = do_PATCH = do_DELETE = do_PROPFIND = do_MKCOL = do_MOVE = any
 
+    def content(self, data):
+        """The whole of a file or the part that was asked for."""
+        wanted = re.fullmatch(r"bytes=(\d+)-(\d+)", self.headers.get("Range") or "")
+        if not wanted:
+            return self.answer(200, data, "application/octet-stream")
+        start, end = int(wanted[1]), int(wanted[2])
+        if start >= len(data):
+            return self.answer(416)
+        self.answer(206, data[start:end + 1], "application/octet-stream", Content_Range=f"bytes {start}-{min(end, len(data) - 1)}/{len(data)}")
+
     def basic(self, user, password):
         return self.headers.get("Authorization") == "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()
 
@@ -136,7 +146,10 @@ class Nextcloud(Base):
             shutil.rmtree(file) if file.is_dir() else file.unlink()
             return self.answer(204)
         if verb == "GET":
-            return self.answer(200, file.read_bytes(), "application/octet-stream")
+            return self.content(file.read_bytes())
+        if verb == "PROPFIND" and b"quota-used-bytes" in self.body:
+            text = '<d:multistatus xmlns:d="DAV:"><d:response><d:propstat><d:prop><d:quota-available-bytes>9000000000</d:quota-available-bytes><d:quota-used-bytes>1000000000</d:quota-used-bytes></d:prop></d:propstat></d:response></d:multistatus>'
+            return self.answer(207, text.encode(), "application/xml")
         if verb == "PROPFIND":
             items = [file] + (sorted(file.iterdir()) if self.headers["Depth"] == "1" and file.is_dir() else [])
             text = '<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">'
@@ -240,9 +253,11 @@ class Graph(Base):
             return self.store(session["path"], session["data"], item["fileSystemInfo"], item["@microsoft.graph.conflictBehavior"])
         if path.startswith("/content/"):
             assert not self.headers.get("Authorization")
-            return self.answer(200, Graph.items[path[9:]]["data"], "application/octet-stream")
+            return self.content(Graph.items[path[9:]]["data"])
         if self.headers.get("Authorization", "")[7:] not in Graph.access:
             return self.answer(401, {"error": {}})
+        if path == "/graph/me/drive":
+            return self.answer(200, {"quota": {"total": 10000000000, "remaining": 9000000000, "used": 1000000000}})
         if path == "/graph/me":
             return self.answer(200, {"userPrincipalName": "user@example.com"})
         by_id = re.fullmatch(r"/graph/me/drive/items/([^/]+)(?:/(.*))?", path)
@@ -283,7 +298,12 @@ class Graph(Base):
                 del Graph.items[one["id"]]
             return self.answer(204)
         if self.command == "PATCH":
-            item.update(json.loads(self.body))
+            body = json.loads(self.body)
+            above = body.pop("parentReference", {"id": item["parent"]})["id"]
+            other = self.child(Graph.items[above], body.get("name", item["name"]))
+            if other and other is not item:
+                return self.answer(409, {"error": {}})
+            item.update(body, parent=above)
         self.answer(200, self.show(item))
 
 
@@ -304,6 +324,8 @@ class Mega(Base):
     sid = b"\x01" + os.urandom(42)
     sek, challenged = None, False
     files, uploads = {}, {}
+    # What happened, for those who only ask for news.
+    news = []
     nodes = {name: {"h": name, "p": "", "t": kind, "a": "", "ts": 1, "u": "USERHANDLE0"} for name, kind in (("ROOT", 2), ("INBOX", 3), ("TRASH", 4))}
 
     def login(self, sek, first):
@@ -334,7 +356,9 @@ class Mega(Base):
         if what == "us":
             return self.login(None, False)
         if what == "f":
-            return {"f": list(self.nodes.values()), "sn": "x"}
+            return {"f": list(self.nodes.values()), "sn": str(len(Mega.news))}
+        if what == "uq":
+            return {"mstrg": 10000000000, "cstrg": 1000000000, "cstrgn": {}}
         if what == "uga":
             return -9
         if what == "u":
@@ -346,14 +370,21 @@ class Mega(Base):
                 Mega.files[handle] = Mega.uploads.pop(new["h"])
                 node["s"] = len(Mega.files[handle])
             self.nodes[handle] = node
+            Mega.news.append({"a": "t", "ou": self.owner, "t": {"f": [dict(node)]}})
             return {"f": [node]}
         node = self.nodes.get(ask["n"])
         if not node:
             return -9
         if what == "m":
             node["p"] = ask["t"]
+            moved = [node]
+            for one in moved:
+                moved += [other for other in self.nodes.values() if other["p"] == one["h"]]
+            Mega.news.append({"a": "d", "n": node["h"], "ou": self.owner, "m": 1})
+            Mega.news.append({"a": "t", "ou": self.owner, "t": {"f": [dict(one) for one in moved]}})
         elif what == "a":
             node["a"] = ask["attr"]
+            Mega.news.append({"a": "u", "n": node["h"], "u": self.owner, "at": node["a"], "ts": 1})
         elif what == "g":
             return {"g": f"http://127.0.0.1:{self.server.server_port}/down/{ask['n']}", "s": node["s"], "at": node["a"]}
         else:
@@ -368,7 +399,15 @@ class Mega(Base):
             Mega.uploads[handle] = self.body
             return self.answer(200, handle.encode(), "text/plain")
         if address.path.startswith("/down/"):
-            return self.answer(200, self.files[address.path.split("/")[2]], "application/octet-stream")
+            parts = address.path.split("/")
+            start, _, end = parts[3].partition("-") if len(parts) > 3 else ("0", "", "")
+            data = self.files[parts[2]]
+            return self.answer(200, data[int(start):int(end or len(data)) + 1], "application/octet-stream")
+        if address.path == "/sc":
+            since = int(dict(urllib.parse.parse_qsl(address.query))["sn"])
+            if since == len(Mega.news):
+                return self.answer(200, {"w": "http://127.0.0.1/wait"})
+            return self.answer(200, {"a": Mega.news[since:], "sn": str(len(Mega.news))})
         asks = json.loads(self.body)
         if asks[0]["a"] == "us0" and not Mega.challenged:
             answer = self.headers.get("X-Hashcash")
@@ -399,6 +438,7 @@ dav.prepare()
 threading.Thread(target=dav.serve, daemon=True).start()
 graph = serve(Graph)
 environment = {
+    "TEST_FOLDER": str(root),
     "TEST_WEBDAV": f"http://127.0.0.1:{dav.bind_addr[1]}/dav",
     "TEST_NEXTCLOUD": serve(Nextcloud),
     "LTF_GRAPH_URL": graph + "/graph",

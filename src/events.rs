@@ -20,6 +20,8 @@ pub enum AppEvent {
     /// A sync ended.
     Synced(String, crate::sync::run::Outcome),
     SignedIn(crate::sync::Result<()>),
+    /// A drive is doing something else than before.
+    Drives,
     Folders(crate::settings::Place, Result<Vec<String>, String>),
     /// The shared folders of a server.
     Shares(String, Result<Vec<String>, String>),

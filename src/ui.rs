@@ -2,7 +2,7 @@
 
 use crate::accounts::{self, SignIn};
 use crate::engine;
-use crate::settings::{Place, SyncJob};
+use crate::settings::{CloudDrive, Place, SyncJob};
 use crate::{
     fonts, instance, layout,
     link::{self, Command, State},
@@ -152,6 +152,9 @@ pub enum Message {
     OwnApp(bool),
     AskRemoveAccount(String),
     RemoveAccountClosed(ContentDialogResult),
+    /// Shows an account as the drive with this letter, or not without one.
+    SetDrive(String, String),
+    OpenWinFsp,
 
     ActivityTab(&'static str),
 
@@ -697,9 +700,11 @@ impl MainWindow {
             }
             Message::AskRemoveAccount(id) => {
                 let user = self.settings.jobs.iter().find(|job| job.left.account == id || job.right.account == id);
-                match user {
-                    Some(job) => self.status = format!("{} still uses this account", job.name),
-                    None => self.removing = Some(id),
+                let drive = self.settings.drives.iter().find(|drive| drive.account == id);
+                match (user, drive) {
+                    (Some(job), _) => self.status = format!("{} still uses this account", job.name),
+                    (_, Some(drive)) => self.status = format!("It is still drive {}: choose No drive first", drive.letter),
+                    _ => self.removing = Some(id),
                 }
             }
             Message::RemoveAccountClosed(result) => {
@@ -708,6 +713,30 @@ impl MainWindow {
                 {
                     self.tell(&Command::RemoveAccount(id));
                 }
+            }
+
+            Message::SetDrive(account, letter) => {
+                let old = self.settings.drives.iter().find(|drive| drive.account == account);
+                if old.map_or("", |drive| &drive.letter) == letter {
+                    return;
+                }
+                let waiting = self.state.drives.get(&account).map_or(0, |drive| drive.waiting);
+                self.settings.drives.retain(|drive| drive.account != account);
+                if letter.is_empty() {
+                    if waiting > 0 {
+                        self.status = "Files that are not uploaded yet wait until it is a drive again".into();
+                    }
+                } else {
+                    if !crate::drive::winfsp::installed() {
+                        self.status = "Install WinFsp first: its page is open in the browser".into();
+                        let _ = open::that("https://winfsp.dev/rel/");
+                    }
+                    self.settings.drives.push(CloudDrive { account, letter });
+                }
+                self.save_settings();
+            }
+            Message::OpenWinFsp => {
+                let _ = open::that("https://github.com/winfsp/winfsp");
             }
 
             Message::ActivityTab(tab) => self.activity_tab = tab,
@@ -852,7 +881,8 @@ impl MainWindow {
                 }
                 // Keep here what is data rather than a preference.
                 let jobs = std::mem::take(&mut self.settings.jobs);
-                self.settings = AppSettings { jobs, ..AppSettings::default() };
+                let drives = std::mem::take(&mut self.settings.drives);
+                self.settings = AppSettings { jobs, drives, ..AppSettings::default() };
                 self.settings_writable = true;
                 self.status = "Settings restored to defaults".into();
                 icons::select(&self.settings.icon_pack, &self.settings.icon_type);

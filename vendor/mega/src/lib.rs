@@ -1134,6 +1134,57 @@ impl Client {
         })
     }
 
+    /// Where the content of a node of one's own can be read for a while.
+    pub async fn download_address(&self, node: &Node) -> Result<String> {
+        let request = Request::Download {
+            g: 1,
+            ssl: if self.state.https { 2 } else { 0 },
+            p: None,
+            n: Some(node.handle.clone().into()),
+        };
+        match self.send_requests(&[request]).await?.as_slice() {
+            [Response::Download(response)] => Ok(response.download_url.clone()),
+            [Response::Error(code)] => Err(Error::from(*code)),
+            _ => Err(Error::InvalidResponseType),
+        }
+    }
+
+    /// Downloads a part of a node of one's own, from an address that
+    /// `download_address` gave. Its content cannot be checked, since the MAC is
+    /// one for the whole file.
+    pub async fn download_part(
+        &self,
+        node: &Node,
+        address: &str,
+        start: u64,
+        length: u64,
+    ) -> Result<Vec<u8>> {
+        let end = node.size.min(start.saturating_add(length));
+        if start >= end {
+            return Ok(Vec::new());
+        }
+        // The cipher works in blocks of 16 bytes.
+        let from = start / 16 * 16;
+        let url = Url::parse(&format!("{address}/{from}-{}", end - 1))?;
+        let mut data = Vec::new();
+        self.client
+            .get(url)
+            .await?
+            .take(end - from)
+            .read_to_end(&mut data)
+            .await?;
+        if data.len() as u64 != end - from {
+            return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
+        }
+        let mut iv = [0u8; 16];
+        iv[..8].copy_from_slice(&node.aes_iv.unwrap_or_default());
+        iv[8..].copy_from_slice(&(from / 16).to_be_bytes());
+        let mut ctr = ctr::Ctr128BE::<Aes128>::new(node.aes_key[..].into(), (&iv).into());
+        ctr.apply_keystream(&mut data);
+        data.drain(..(start - from) as usize);
+        Ok(data)
+    }
+
     /// Downloads a file into the given writer.
     pub async fn download_node<W: AsyncWrite>(&self, node: &Node, writer: W) -> Result<()> {
         let responses = if let Some(download_id) = node.download_id() {

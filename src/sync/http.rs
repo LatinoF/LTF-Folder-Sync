@@ -111,6 +111,31 @@ pub fn save(mut answer: Response, to: &Path, control: &Arc<Control>) -> Result<(
     Ok(())
 }
 
+/// The part of a file that was asked for with `Range`.
+pub fn part_of(answer: Response, start: u64, length: u64) -> Result<Vec<u8>> {
+    use std::io::Read;
+    if answer.status().as_u16() == 416 {
+        return Err(Error::changed());
+    }
+    let mut answer = check(answer)?;
+    let interrupted = |_| Error::other("The download was interrupted");
+    // Some servers always send the whole file.
+    if answer.status().as_u16() != 206 && start > 0 {
+        std::io::copy(&mut answer.by_ref().take(start), &mut std::io::sink())
+            .map_err(interrupted)?;
+    }
+    let mut data = Vec::with_capacity(length as usize);
+    answer
+        .take(length)
+        .read_to_end(&mut data)
+        .map_err(interrupted)?;
+    Ok(data)
+}
+
+pub fn range(start: u64, length: u64) -> String {
+    format!("bytes={start}-{}", start + length.max(1) - 1)
+}
+
 /// Part of a file as the content of a request.
 pub fn part(file: &Path, start: u64, length: u64, control: &Arc<Control>) -> Result<Body> {
     use std::io::{Read, Seek};

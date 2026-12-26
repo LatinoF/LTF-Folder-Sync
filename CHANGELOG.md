@@ -1,3 +1,8 @@
+## v1.1.0 - 2026-12-26
+- **Type:** minor
+- **Description:** OneDrive, MEGA, Nextcloud, and WebDAV accounts can be shown as drives with a letter, with the size of the account and all files, to open, add, change, and delete.
+- **Notes:** Drives need WinFsp. The accounts are compact cards with only the service and the user.
+
 ## v1.0.9 - 2026-12-22
 - **Type:** patch
 - **Description:** The buttons of the layout selector on the Folders page are square.

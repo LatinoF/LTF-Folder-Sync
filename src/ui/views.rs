@@ -362,6 +362,11 @@ impl MainWindow {
                 "App data folder",
                 button(ctx, Icon::Folder, "Open folder", Message::OpenDataFolder),
             ),
+            // WinFsp asks for this notice.
+            setting(
+                "Drives use WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos",
+                button(ctx, Icon::External, "Website", Message::OpenWinFsp),
+            ),
             setting(
                 "Reset settings",
                 button(ctx, Icon::Refresh, "Reset", Message::ResetPreferences),

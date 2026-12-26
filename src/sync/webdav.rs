@@ -2,8 +2,8 @@
 
 use super::http::{self, SHORT, encode, encode_path, send, time_for};
 use super::{
-    Control, Entry, Error, Kind, Listing, Mark, Result, Rules, Store, crawl, join, name, parent,
-    unique,
+    Control, Entry, Error, Kind, Listing, Mark, Result, Rules, Space, Store, crawl, join, key,
+    name, parent, unique,
 };
 use reqwest::Method;
 use reqwest::blocking::{Client, RequestBuilder};
@@ -27,10 +27,31 @@ pub struct WebDav {
     part: u64,
 }
 
+const QUOTA: &str = r#"<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:quota-available-bytes/><d:quota-used-bytes/></d:prop></d:propfind>"#;
+
 struct Found {
     path: String,
     dir: bool,
     mark: Mark,
+}
+
+impl From<Found> for Entry {
+    fn from(found: Found) -> Self {
+        Self {
+            path: found.path,
+            dir: found.dir,
+            mark: found.mark,
+            id: String::new(),
+        }
+    }
+}
+
+/// The mark of a version without what servers write around it differently.
+fn bare(tag: &str) -> String {
+    tag.trim_start_matches("W/")
+        .replace("-gzip", "")
+        .trim_matches('"')
+        .to_owned()
 }
 
 fn method(name: &'static str) -> Method {
@@ -183,20 +204,28 @@ impl WebDav {
         extra: &[(&'static str, String)],
         size: u64,
     ) -> Result<()> {
-        let mut request = self
-            .request("MOVE", from)
-            .header("Destination", to)
-            .header("Overwrite", if replace { "T" } else { "F" })
-            // Nextcloud puts the parts together before it answers.
-            .timeout(time_for(size));
-        for (name, value) in extra {
-            request = request.header(*name, value);
+        let mut attempt = 0;
+        loop {
+            let mut request = self
+                .request("MOVE", from)
+                .header("Destination", to)
+                .header("Overwrite", if replace { "T" } else { "F" })
+                // Nextcloud puts the parts together before it answers.
+                .timeout(time_for(size));
+            for (name, value) in extra {
+                request = request.header(*name, value);
+            }
+            // Not again when there is no answer: it could already be done.
+            let answer = request
+                .send()
+                .map_err(|_| Error::other("The server did not finish in time"))?;
+            attempt += 1;
+            if !matches!(answer.status().as_u16(), 429 | 503) || attempt == 5 {
+                return http::check(answer).map(|_| ());
+            }
+            // Too busy to begin with it.
+            Control::default().sleep(std::time::Duration::from_secs(1 << (attempt - 1)))?;
         }
-        // Sent once: a second time it could already be done.
-        let answer = request
-            .send()
-            .map_err(|_| Error::other("The server did not finish in time"))?;
-        http::check(answer).map(|_| ())
     }
 
     fn remove(&self, url: &str) {
@@ -486,6 +515,94 @@ impl Store for WebDav {
         )?;
         Ok(self.stat(to, &Control::default())?.mark)
     }
+
+    fn inside(&self, path: &str) -> Result<Vec<Entry>> {
+        let found = self.find(path, false, &Control::default())?;
+        Ok(found.into_iter().map(Entry::from).collect())
+    }
+
+    fn single(&self, path: &str) -> Result<Entry> {
+        self.stat(path, &Control::default()).map(Entry::from)
+    }
+
+    fn read(&self, entry: &Entry, start: u64, length: u64) -> Result<Vec<u8>> {
+        let answer = send(&Control::default(), || {
+            Ok(self
+                .request("GET", &self.url(&entry.path))
+                .timeout(time_for(length))
+                .header("Range", http::range(start, length))
+                .header("Accept-Encoding", "identity"))
+        })?;
+        let tag = answer
+            .headers()
+            .get("ETag")
+            .and_then(|tag| tag.to_str().ok())
+            .map(bare)
+            .unwrap_or_default();
+        let known = bare(&entry.mark.tag);
+        if answer.status().is_success() && !tag.is_empty() && !known.is_empty() && tag != known {
+            return Err(Error::changed());
+        }
+        http::part_of(answer, start, length)
+    }
+
+    fn shift(&self, entry: &Entry, to: &str) -> Result<()> {
+        // Some servers take a name that only differs in case for one that is
+        // there already.
+        if key(&entry.path) == key(to) && entry.path != to {
+            let between = join(parent(to), &format!("{} {}", name(to), unique()));
+            self.shift(entry, &between)?;
+            let there = self.single(&between)?;
+            let done = self.shift(&there, to);
+            if done.is_err() {
+                let _ = self.shift(&there, &entry.path);
+            }
+            return done;
+        }
+        if !entry.dir {
+            return self.rename(entry, to).map(|_| ());
+        }
+        self.move_to(
+            &format!("{}/", self.url(&entry.path)),
+            &format!("{}/", self.url(to)),
+            false,
+            &[],
+            0,
+        )
+    }
+
+    fn space(&self) -> Result<Option<Space>> {
+        let answer = send(&Control::default(), || {
+            Ok(self
+                .request("PROPFIND", &format!("{}/", self.base))
+                .header("Depth", "0")
+                .header("Content-Type", "application/xml")
+                .body(QUOTA))
+        })?;
+        let text = http::check(answer)?
+            .text()
+            .map_err(|_| Error::other("The answer of the server was interrupted"))?;
+        Ok(quota(&text))
+    }
+}
+
+/// Servers without a limit leave it out, or answer with a negative number.
+fn quota(text: &str) -> Option<Space> {
+    let document = roxmltree::Document::parse(text).ok()?;
+    let value = |name: &str| -> Option<u64> {
+        document
+            .descendants()
+            .find(|node| node.has_tag_name(("DAV:", name)))?
+            .text()?
+            .trim()
+            .parse()
+            .ok()
+    };
+    let free = value("quota-available-bytes")?;
+    Some(Space {
+        total: free.checked_add(value("quota-used-bytes")?)?,
+        free,
+    })
 }
 
 /// What a browser sign-in to Nextcloud gives: the server, the account in
@@ -646,5 +763,18 @@ mod parsing {
         );
         assert!(parse(text, "/other/").is_err());
         assert!(parse("<html>", "/").is_err());
+        let limit = |free: &str| {
+            quota(&format!(
+                r#"<d:a xmlns:d="DAV:"><d:quota-available-bytes>{free}</d:quota-available-bytes><d:quota-used-bytes>5</d:quota-used-bytes></d:a>"#
+            ))
+        };
+        assert_eq!(
+            limit("10"),
+            Some(Space {
+                total: 15,
+                free: 10
+            })
+        );
+        assert_eq!(limit("-3"), None);
     }
 }

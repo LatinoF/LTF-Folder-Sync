@@ -5,6 +5,7 @@ use super::local::Local;
 use super::plan::Mode;
 use super::run::{Conflicts, Event, Job, Outcome, What, run};
 use super::*;
+use crate::drive::tests as drive;
 use std::collections::BTreeMap;
 
 struct Bench {
@@ -622,6 +623,7 @@ fn webdav_server() {
     let open = |root: &str| webdav::WebDav::new(&url, "user", "secret", false, root).unwrap();
     exercise(&open("new/folder"), true);
     shake_remote(&|root| Box::new(open(root)), "w");
+    drive::exercise(Box::new(open("drive")), &|| Box::new(open("drive")));
     let wrong = webdav::WebDav::new(&url, "user", "wrong", false, "").unwrap();
     assert_eq!(
         wrong
@@ -669,6 +671,14 @@ fn nextcloud_server() {
     exercise(&open("new/folder"), true);
     exercise(&open("new/parts").with_parts_of(300_000), true);
     shake_remote(&|root| Box::new(open(root)), "n");
+    drive::exercise(Box::new(open("drive")), &|| Box::new(open("drive")));
+    assert_eq!(
+        open("").space().unwrap(),
+        Some(Space {
+            total: 10_000_000_000,
+            free: 9_000_000_000
+        })
+    );
 }
 
 #[test]
@@ -689,6 +699,14 @@ fn mega_server() {
     let open = |root: &str| mega::Mega::new(&session, root).unwrap();
     exercise(&open("new/folder"), false);
     shake_remote(&|root| Box::new(open(root)), "m");
+    drive::exercise(Box::new(open("drive")), &|| Box::new(open("drive")));
+    assert_eq!(
+        open("").space().unwrap(),
+        Some(Space {
+            total: 10_000_000_000,
+            free: 9_000_000_000
+        })
+    );
 }
 /// Asks the real server, which may want its puzzle solved first.
 #[test]
@@ -726,4 +744,12 @@ fn onedrive_server() {
     };
     exercise(&open("new/folder"), true);
     shake_remote(&|root| Box::new(open(root)), "o");
+    drive::exercise(Box::new(open("drive")), &|| Box::new(open("drive")));
+    assert_eq!(
+        open("").space().unwrap(),
+        Some(Space {
+            total: 10_000_000_000,
+            free: 9_000_000_000
+        })
+    );
 }

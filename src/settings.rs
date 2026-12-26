@@ -33,6 +33,16 @@ pub struct Place {
     pub path: String,
 }
 
+/// An account that is shown as a drive.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CloudDrive {
+    /// Id of the account.
+    pub account: String,
+    /// With a colon, as `O:`.
+    pub letter: String,
+}
+
 /// Two folders to keep in sync.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -75,6 +85,7 @@ impl Default for SyncJob {
 #[serde(default)]
 pub struct AppSettings {
     pub jobs: Vec<SyncJob>,
+    pub drives: Vec<CloudDrive>,
     /// Files that one sync copies at the same time.
     pub transfers: u32,
     /// Syncs that run at the same time.
@@ -108,6 +119,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             jobs: Vec::new(),
+            drives: Vec::new(),
             transfers: 4,
             syncs_at_once: 3,
             settle_seconds: 5,

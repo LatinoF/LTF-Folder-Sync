@@ -4,6 +4,7 @@
 //! memory stays behind. They talk through window messages.
 
 use crate::accounts::{Account, SignIn};
+use crate::drive;
 use crate::engine::Status;
 use crate::settings::{AppSettings, Place};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -52,6 +53,8 @@ pub enum Command {
 pub struct State {
     /// By the id of the sync.
     pub statuses: HashMap<String, Status>,
+    /// By the id of the account.
+    pub drives: HashMap<String, drive::Status>,
     pub paused: bool,
     /// Grows when there is new activity to read.
     pub activity: u64,

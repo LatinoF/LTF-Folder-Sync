@@ -4,6 +4,7 @@ use super::icons::Icon;
 use super::widgets::*;
 use super::*;
 use crate::accounts::{Account, Kind};
+use crate::drive;
 use crate::engine::{Line, Phase, Status};
 use crate::settings::{Place, SyncJob};
 use crate::sync::plan::Mode;
@@ -106,6 +107,34 @@ fn choice_of(
     Grid::new().keyed_children([KeyedView::new(key, list)])
 }
 
+/// Button with only a symbol. `name` is for screen readers.
+fn square(ctx: &Ctx, icon: Icon, label: &str, name: &str, enabled: bool, message: Message) -> View {
+    Button::new()
+        .is_enabled(enabled)
+        .automation_name(name)
+        .min_width(0.0)
+        .width(32.0)
+        .height(32.0)
+        .on_click(ctx.message(message))
+        .content(padded(0.0, small_icon(icon)))
+        .tooltip(label)
+}
+
+/// A size as Explorer writes it.
+fn bytes(size: u64) -> String {
+    let mut value = size as f64;
+    let mut unit = 0;
+    while value >= 1000.0 && unit < 5 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    let digits = usize::from(value < 10.0 && unit > 0 && value.fract() >= 0.05);
+    format!(
+        "{value:.digits$} {}",
+        ["bytes", "KB", "MB", "GB", "TB", "PB"][unit]
+    )
+}
+
 /// Buttons in a grid as wide as the page, each at least `least` wide.
 fn grid_of(width: f64, least: f64, items: Vec<View>) -> View {
     let count = ((width / least) as usize).max(1);
@@ -157,21 +186,6 @@ pub(super) fn logo(kind: Kind, size: f64) -> View {
         .height(size)
         .vertical_alignment(VerticalAlignment::Center)
         .slots([SlotView::new(ViewboxSlot::Child, icon)])
-}
-
-/// Something with an icon, two lines or more, and its actions.
-fn item(icon: View, lines: Vec<View>, actions: Vec<View>, below: Option<View>) -> View {
-    let row = Grid::new()
-        .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
-        .column_spacing(16.0)
-        .children((
-            cell(0, icon),
-            cell(1, stack_spaced(2.0, lines)),
-            cell(2, horizontal(8.0, actions)),
-        ));
-    let mut parts = vec![row];
-    parts.extend(below);
-    card(stack_spaced(12.0, parts))
 }
 
 /// What a sync does and when, in words.
@@ -502,15 +516,8 @@ impl MainWindow {
             _ => (Icon::Refresh, "Sync", Message::StartSync(id())),
         };
         let square = |icon: Icon, label: &str, enabled: bool, message: Message| -> View {
-            Button::new()
-                .is_enabled(enabled)
-                .automation_name(format!("{label} {}", job.name))
-                .min_width(0.0)
-                .width(32.0)
-                .height(32.0)
-                .on_click(ctx.message(message))
-                .content(padded(0.0, small_icon(icon)))
-                .tooltip(label)
+            let name = format!("{label} {}", job.name);
+            square(ctx, icon, label, &name, enabled, message)
         };
         horizontal(
             6.0,
@@ -572,11 +579,7 @@ impl MainWindow {
             Phase::Failed => (Icon::Warning, "Failed".into(), status.note.clone()),
             Phase::Stopped => (Icon::Stop, "Stopped".into(), when()),
         };
-        let warning = if self.is_dark {
-            Color::rgb(0xff, 0xd4, 0x79)
-        } else {
-            Color::rgb(0x9d, 0x5d, 0x00)
-        };
+        let warning = self.alert_color();
         SyncState {
             icon,
             title,
@@ -1021,71 +1024,149 @@ impl MainWindow {
                 ],
             )));
         }
-        let cards = self.state.accounts.iter().map(|account| {
-            let id = || account.id.clone();
-            let who = match account.kind {
-                Kind::Share if account.user.is_empty() => "your Windows sign-in".to_owned(),
-                Kind::OneDrive | Kind::Mega => account.user.clone(),
-                _ if account.user.is_empty() => String::new(),
-                _ => account.user.clone(),
-            };
-            let (title, what) = match account.kind {
-                Kind::OneDrive | Kind::Mega => (account.kind.name().to_owned(), who),
-                Kind::Share => (account.server.clone(), format!("Network share · {who}")),
-                kind => {
-                    let host = account
-                        .server
-                        .trim_start_matches("https://")
-                        .trim_start_matches("http://")
-                        .to_owned();
-                    (
-                        host,
-                        if who.is_empty() {
-                            kind.name().to_owned()
-                        } else {
-                            format!("{} · {who}", kind.name())
-                        },
-                    )
-                }
-            };
-            let users: Vec<&str> = self
-                .settings
-                .jobs
-                .iter()
-                .filter(|job| job.left.account == account.id || job.right.account == account.id)
-                .map(|job| job.name.as_str())
-                .collect();
-            let used = match users.as_slice() {
-                [] => "Not used by a sync yet".to_owned(),
-                [one] => format!("Used by {one}"),
-                [one, two] => format!("Used by {one} and {two}"),
-                [one, rest @ ..] => format!("Used by {one} and {} more", rest.len()),
-            };
-            KeyedView::new(
-                account.id.clone(),
-                item(
-                    logo(account.kind, 20.0),
-                    vec![strong(title), one_line(what), one_line(used)],
-                    vec![
-                        button(ctx, Icon::Add, "Add sync", Message::SyncWithAccount(id())),
-                        button(
-                            ctx,
-                            Icon::Person,
-                            "Sign in again",
-                            Message::OpenSignIn(Some(id())),
-                        ),
-                        button(ctx, Icon::Delete, "Remove", Message::AskRemoveAccount(id())),
-                    ],
-                    None,
-                ),
-            )
-        });
-        parts.push(
-            StackPanel::new()
-                .spacing(CARD_GAP)
-                .keyed_children(cards.collect::<Vec<_>>()),
-        );
+        let tiles = self.state.accounts.iter();
+        parts.push(columns(
+            self.content_width(),
+            4,
+            tiles
+                .map(|account| self.account_tile(ctx, account))
+                .collect(),
+        ));
         stack(parts)
+    }
+
+    /// What kind of account it is, whose, and the drive it is shown as.
+    fn account_tile(&self, ctx: &Ctx, account: &Account) -> View {
+        let id = || account.id.clone();
+        let title = match (account.user.as_str(), account.kind) {
+            ("", Kind::Share) => format!("{} ({})", account.kind.name(), account.server),
+            ("", _) => account.kind.name().to_owned(),
+            (user, _) => format!("{} ({user})", account.kind.name()),
+        };
+        let about = if account.server.is_empty() {
+            title.clone()
+        } else {
+            format!("{title}\n{}", account.server)
+        };
+        let action = |icon: Icon, label: &str, message: Message| {
+            square(
+                ctx,
+                icon,
+                label,
+                &format!("{label}, {title}"),
+                true,
+                message,
+            )
+        };
+        let shown = self
+            .settings
+            .drives
+            .iter()
+            .find(|drive| drive.account == account.id);
+        let choice = if account.kind == Kind::Share {
+            // Windows itself can show a share as a drive.
+            one_line(account.server.clone())
+        } else {
+            let own = shown.map_or("", |drive| &drive.letter);
+            let mut letters = drive::free_letters(own);
+            letters.retain(|letter| {
+                let mut drives = self.settings.drives.iter();
+                letter == own || !drives.any(|drive| drive.letter == *letter)
+            });
+            let selected = letters.iter().position(|letter| letter == own);
+            let names = std::iter::once("No drive".to_owned())
+                .chain(letters.iter().map(|letter| format!("Drive {letter}")))
+                .collect();
+            let account = id();
+            choice_of(
+                ctx,
+                &format!("Drive for {title}"),
+                names,
+                Some(selected.map_or(0, |index| index + 1)),
+                self.choice_round,
+                move |index| {
+                    let letter = index.checked_sub(1).and_then(|index| letters.get(index));
+                    Message::SetDrive(account.clone(), letter.cloned().unwrap_or_default())
+                },
+            )
+        };
+        let mut lines = vec![
+            Grid::new()
+                .columns([GridLength::Auto, GridLength::STAR])
+                .column_spacing(12.0)
+                .children((
+                    cell(0, logo(account.kind, 20.0)),
+                    cell(1, strong(title.clone())),
+                ))
+                .tooltip(about),
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .column_spacing(12.0)
+                .children((
+                    cell(0, choice),
+                    cell(
+                        1,
+                        horizontal(
+                            6.0,
+                            vec![
+                                action(Icon::Add, "Add sync", Message::SyncWithAccount(id())),
+                                action(
+                                    Icon::Person,
+                                    "Sign in again",
+                                    Message::OpenSignIn(Some(id())),
+                                ),
+                                action(Icon::Delete, "Remove", Message::AskRemoveAccount(id())),
+                            ],
+                        ),
+                    ),
+                )),
+        ];
+        if shown.is_some() {
+            lines.push(self.drive_state(&account.id));
+        } else if !self.settings.drives.is_empty() {
+            // As high as the ones with a drive.
+            lines.push(one_line(" "));
+        }
+        card(stack_spaced(12.0, lines))
+    }
+
+    /// For what needs a look.
+    fn alert_color(&self) -> Color {
+        if self.is_dark {
+            Color::rgb(0xff, 0xd4, 0x79)
+        } else {
+            Color::rgb(0x9d, 0x5d, 0x00)
+        }
+    }
+
+    /// How the drive of an account is doing, in one line.
+    fn drive_state(&self, account: &str) -> View {
+        let status = self.state.drives.get(account).cloned().unwrap_or_default();
+        let files = plural(status.waiting, "file");
+        let (text, bad) = match status.phase {
+            drive::Phase::Connecting => ("Connecting…".to_owned(), false),
+            drive::Phase::Failed => (status.note, true),
+            drive::Phase::Ready if !status.note.is_empty() => {
+                (format!("{files} not uploaded: {}", status.note), true)
+            }
+            drive::Phase::Ready if status.waiting > 0 => (format!("Uploading {files}…"), false),
+            drive::Phase::Ready => match status.space {
+                Some((total, free)) => (format!("{} free of {}", bytes(free), bytes(total)), false),
+                None => ("Ready".to_owned(), false),
+            },
+        };
+        if !bad {
+            return one_line(text);
+        }
+        let line = TextBlock::new()
+            .text(text.clone())
+            .max_lines(1)
+            .text_trimming(TextTrimming::CharacterEllipsis)
+            .foreground(self.alert_color());
+        let key = u64::from(self.is_dark);
+        Grid::new()
+            .keyed_children([KeyedView::new(key, line)])
+            .tooltip(text)
     }
 
     /// The kinds of places, to choose the one to add.
@@ -1459,7 +1540,11 @@ impl MainWindow {
                             cell(0, sized_icon(Icon::Check, 32.0)),
                             cell(
                                 1,
-                                stack_spaced(2.0, vec![strong(format!("{} is ready", account.title())), dim("Add a sync to keep one of its folders the same as a folder on this PC.")]),
+                                stack_spaced(2.0, vec![strong(format!("{} is ready", account.title())), dim(if account.kind == Kind::Share {
+ "Add a sync to keep one of its folders the same as a folder on this PC."
+ } else {
+ "Add a sync to keep one of its folders the same as a folder on this PC, or choose a drive letter for it on the Accounts page."
+ })]),
                             ),
                         )),
                     horizontal(

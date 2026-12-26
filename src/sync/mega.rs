@@ -1,20 +1,22 @@
 //! MEGA. Its files are encrypted on this PC; the `mega` crate does that.
 
 use super::{
-    Control, Entry, Error, Kind, Listing, Mark, Metered, Result, Rules, Store, join, key, name,
-    parent,
+    Control, Entry, Error, Kind, Listing, Mark, Metered, Result, Rules, Space, Store, join, key,
+    name, parent,
 };
 use futures::io::AllowStdIo;
 use mega::{Client, ErrorCode, LastModified, Node, NodeKind, Nodes};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub struct Mega {
     client: Client,
     root: String,
     known: Mutex<Option<Known>>,
+    /// Where files can be read for a while, by their handle.
+    addresses: Mutex<HashMap<String, (String, Instant)>>,
 }
 
 /// All files of the account, as MEGA only gives them out together.
@@ -178,6 +180,7 @@ impl Mega {
             client,
             root: root.trim_matches('/').to_owned(),
             known: Mutex::new(None),
+            addresses: Mutex::default(),
         })
     }
 
@@ -188,6 +191,50 @@ impl Mega {
         }
         *self.known.lock().unwrap() = Some(Known::new(nodes));
         Ok(())
+    }
+
+    /// Asks only for what changed, and for everything when that does not work.
+    fn refresh(&self) -> Result<()> {
+        // The others wait for the result.
+        let mut place = self.known.lock().unwrap();
+        if let Some(mut known) = place.take() {
+            for _ in 0..100 {
+                match runtime().block_on(self.client.poll_events(&known.nodes)) {
+                    Ok(None) => {
+                        *place = Some(Known::new(known.nodes));
+                        return Ok(());
+                    }
+                    Ok(Some(events)) => {
+                        if known.nodes.apply_events(events).is_err() {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
+        drop(place);
+        self.load()
+    }
+
+    fn entry(&self, folder: &str, node: &Node) -> Entry {
+        let dir = !node.kind().is_file();
+        Entry {
+            // A slash in a name would be taken for a folder.
+            path: join(folder, &node.name().replace('/', "\\")),
+            dir,
+            mark: if dir {
+                Mark::default()
+            } else {
+                let time = node.modified_at().or(node.created_at());
+                Mark {
+                    size: node.size(),
+                    time: time.map_or(0, |time| time.timestamp()),
+                    tag: String::new(),
+                }
+            },
+            id: node.handle().to_owned(),
+        }
     }
 
     fn ready(&self) -> Result<()> {
@@ -230,8 +277,8 @@ impl Mega {
 
     fn create(&self, above: &Node, name: &str) -> Result<()> {
         wait(self.client.create_folder(above, name))?;
-        // Its key is needed to put something in it, and only a new list has it.
-        self.load()
+        // Its key is needed to put something in it.
+        self.refresh()
     }
 }
 
@@ -245,28 +292,8 @@ impl Store for Mega {
             let mut waiting = vec![(String::new(), top.handle().to_owned())];
             while let Some((folder, handle)) = waiting.pop() {
                 for node in known.inside(&handle) {
-                    // A slash in a name would be taken for a folder.
-                    let path = join(&folder, &node.name().replace('/', "\\"));
-                    let dir = !node.kind().is_file();
-                    let mark = if dir {
-                        Mark::default()
-                    } else {
-                        let time = node
-                            .modified_at()
-                            .or(node.created_at())
-                            .map_or(0, |time| time.timestamp());
-                        Mark {
-                            size: node.size(),
-                            time,
-                            tag: String::new(),
-                        }
-                    };
-                    let entry = Entry {
-                        path: path.clone(),
-                        dir,
-                        mark,
-                        id: node.handle().to_owned(),
-                    };
+                    let entry = self.entry(&folder, node);
+                    let (path, dir) = (entry.path.clone(), entry.dir);
                     if listing.add(rules, entry) && dir {
                         waiting.push((path, node.handle().to_owned()));
                     }
@@ -387,5 +414,70 @@ impl Store for Mega {
         wait(self.client.rename_node(&self.node(entry)?, name(to)))?;
         self.load()?;
         Ok(entry.mark.clone())
+    }
+
+    fn inside(&self, path: &str) -> Result<Vec<Entry>> {
+        self.refresh()?;
+        let handle = self.folder(path)?.handle().to_owned();
+        self.known(|known| {
+            let nodes = known.inside(&handle).into_iter();
+            nodes.map(|node| self.entry(path, node)).collect()
+        })
+    }
+
+    fn single(&self, path: &str) -> Result<Entry> {
+        self.refresh()?;
+        let full = join(&self.root, path);
+        let find =
+            || self.known(|known| known.find(&full).map(|node| self.entry(parent(path), node)));
+        if let Some(found) = find()? {
+            return Ok(found);
+        }
+        // News about what was just uploaded can take a moment.
+        self.load()?;
+        find()?.ok_or_else(|| Error::new(Kind::Missing, "Not found"))
+    }
+
+    fn read(&self, entry: &Entry, start: u64, length: u64) -> Result<Vec<u8>> {
+        const VALID: Duration = Duration::from_secs(600);
+        let node = self.node(entry)?;
+        let kept = self.addresses.lock().unwrap().get(&entry.id).cloned();
+        if let Some((address, since)) = kept
+            && since.elapsed() < VALID
+            && let Ok(data) =
+                runtime().block_on(self.client.download_part(&node, &address, start, length))
+        {
+            return Ok(data);
+        }
+        let address = wait(self.client.download_address(&node))?;
+        let mut data = Vec::new();
+        patient(&Control::default(), || {
+            data = runtime().block_on(self.client.download_part(&node, &address, start, length))?;
+            Ok(())
+        })?;
+        let mut addresses = self.addresses.lock().unwrap();
+        addresses.retain(|_, (_, since)| since.elapsed() < VALID);
+        addresses.insert(entry.id.clone(), (address, Instant::now()));
+        Ok(data)
+    }
+
+    fn shift(&self, entry: &Entry, to: &str) -> Result<()> {
+        let node = self.node(entry)?;
+        if parent(to) != parent(&entry.path) {
+            let above = self.folder(parent(to))?;
+            wait(self.client.move_node(&node, &above))?;
+        }
+        if name(to) != name(&entry.path) {
+            wait(self.client.rename_node(&node, name(to)))?;
+        }
+        self.refresh()
+    }
+
+    fn space(&self) -> Result<Option<Space>> {
+        let quota = wait(self.client.get_storage_quotas())?;
+        Ok((quota.memory_total > 0).then(|| Space {
+            total: quota.memory_total,
+            free: quota.memory_total.saturating_sub(quota.memory_used),
+        }))
     }
 }

@@ -388,6 +388,52 @@ impl Store for Local {
         Ok(mark(&std::fs::metadata(to)?))
     }
 
+    fn inside(&self, path: &str) -> Result<Vec<Entry>> {
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(self.full(path))? {
+            let entry = entry?;
+            let data = entry.metadata()?;
+            found.push(Entry {
+                path: join(path, &entry.file_name().to_string_lossy()),
+                dir: data.is_dir(),
+                mark: if data.is_dir() {
+                    Mark::default()
+                } else {
+                    mark(&data)
+                },
+                id: String::new(),
+            });
+        }
+        Ok(found)
+    }
+
+    fn single(&self, path: &str) -> Result<Entry> {
+        let data = std::fs::metadata(self.full(path))?;
+        Ok(Entry {
+            path: path.to_owned(),
+            dir: data.is_dir(),
+            mark: if data.is_dir() {
+                Mark::default()
+            } else {
+                mark(&data)
+            },
+            id: String::new(),
+        })
+    }
+
+    fn read(&self, entry: &Entry, start: u64, length: u64) -> Result<Vec<u8>> {
+        use std::io::{Read, Seek};
+        let mut file = std::fs::File::open(self.full(&entry.path))?;
+        file.seek(std::io::SeekFrom::Start(start))?;
+        let mut data = Vec::new();
+        file.take(length).read_to_end(&mut data)?;
+        Ok(data)
+    }
+
+    fn shift(&self, entry: &Entry, to: &str) -> Result<()> {
+        Ok(std::fs::rename(self.full(&entry.path), self.full(to))?)
+    }
+
     fn file(&self, path: &str) -> Option<PathBuf> {
         Some(self.full(path))
     }

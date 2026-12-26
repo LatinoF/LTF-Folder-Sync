@@ -106,7 +106,7 @@ impl Mark {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
     /// From the top of the synced folder, with `/`, as written there.
     pub path: String,
@@ -372,6 +372,13 @@ impl<T: std::io::Write> std::io::Write for Metered<T> {
     }
 }
 
+/// Size of an account, in bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Space {
+    pub total: u64,
+    pub free: u64,
+}
+
 /// One place with files. Paths start at the synced folder in it.
 pub trait Store: Send + Sync {
     /// Everything in the folder. An error means that nothing is known about
@@ -397,6 +404,20 @@ pub trait Store: Send + Sync {
     /// A folder is deleted only when it is empty, as far as that is known.
     fn delete(&self, entry: &Entry) -> Result<()>;
     fn rename(&self, entry: &Entry, to: &str) -> Result<Mark>;
+    /// What is directly in a folder.
+    fn inside(&self, path: &str) -> Result<Vec<Entry>>;
+    /// One file or folder as it is right now.
+    fn single(&self, path: &str) -> Result<Entry>;
+    /// Part of a file, shorter only at its end. When the place can tell that
+    /// the file is another one by now, it fails with `Kind::Changed`.
+    fn read(&self, entry: &Entry, start: u64, length: u64) -> Result<Vec<u8>>;
+    /// Moves a file or folder with all that is in it. Nothing is at `to`, and
+    /// the folder for it is there.
+    fn shift(&self, entry: &Entry, to: &str) -> Result<()>;
+    /// `None` when the place has no limit or does not tell.
+    fn space(&self) -> Result<Option<Space>> {
+        Ok(None)
+    }
     /// The file itself, where it can be opened without a download.
     fn file(&self, _path: &str) -> Option<PathBuf> {
         None

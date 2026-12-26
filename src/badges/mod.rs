@@ -24,6 +24,8 @@ use windows_sys::Win32::System::Memory::{
 
 /// With more changes than this, Explorer looks at everything anew.
 const MANY: usize = 2000;
+/// Explorer compares with each of the uploads.
+const MOST: usize = 5000;
 
 /// How a sync is doing.
 #[derive(Clone, Debug, PartialEq)]
@@ -43,8 +45,11 @@ pub struct Sync {
     pub pending: Vec<String>,
 }
 
+/// Files on drives that are not in their account yet.
+pub type Uploads = Vec<(PathBuf, Badge)>;
+
 enum Order {
-    Show(Vec<Sync>),
+    Show(Vec<Sync>, Uploads),
     End,
 }
 
@@ -56,7 +61,7 @@ pub struct Badges {
 }
 
 impl Badges {
-    pub fn show(&mut self, syncs: impl FnOnce() -> Vec<Sync>) {
+    pub fn show(&mut self, now: impl FnOnce() -> (Vec<Sync>, Uploads)) {
         if !install::is_on() {
             self.end();
             return;
@@ -66,7 +71,8 @@ impl Badges {
             self.thread = Some(std::thread::spawn(move || work(&received)));
             orders
         });
-        let _ = orders.send(Order::Show(syncs()));
+        let (syncs, uploads) = now();
+        let _ = orders.send(Order::Show(syncs, uploads));
     }
 
     /// Nobody knows how the files are after this, so nothing is shown.
@@ -88,8 +94,8 @@ fn work(orders: &mpsc::Receiver<Order>) {
             order = newer;
         }
         match order {
-            Order::Show(syncs) => {
-                let changed = publisher.show(&syncs);
+            Order::Show(syncs, uploads) => {
+                let changed = publisher.show(&syncs, uploads);
                 tell(&changed);
             }
             Order::End => break,
@@ -218,6 +224,7 @@ struct Publisher {
     content: u64,
     tables: HashMap<String, Table>,
     before: Vec<Sync>,
+    uploads: Uploads,
 }
 
 impl Publisher {
@@ -234,11 +241,20 @@ impl Publisher {
             content: 0,
             tables: HashMap::new(),
             before: Vec::new(),
+            uploads: Vec::new(),
         }
     }
 
-    fn show(&mut self, syncs: &[Sync]) -> Changed {
-        let mut changed = Vec::new();
+    fn show(&mut self, syncs: &[Sync], mut uploads: Uploads) -> Changed {
+        uploads.truncate(MOST);
+        let old: HashSet<_> = self.uploads.iter().collect();
+        let new: HashSet<_> = uploads.iter().collect();
+        let mut changed: Vec<PathBuf> = old
+            .symmetric_difference(&new)
+            .map(|(path, _)| path.clone())
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
         self.tables
             .retain(|id, _| syncs.iter().any(|sync| sync.id == *id));
         for sync in syncs {
@@ -293,7 +309,9 @@ impl Publisher {
                 ]
             })
             .flatten()
+            .chain(uploads.iter().filter_map(upload))
             .collect();
+        self.uploads = uploads;
         self.publish(&status::write(&roots));
         if everything || changed.len() > MANY {
             Changed::Everything
@@ -446,6 +464,20 @@ fn root(
         known: known.clone(),
         failed: hashes(&sync.failed),
         pending: hashes(&sync.pending),
+    })
+}
+
+/// A file alone, without anything else on its drive.
+fn upload((path, badge): &(PathBuf, Badge)) -> Option<Root> {
+    Some(Root {
+        paths: vec![normal(path.to_str()?)],
+        badge: *badge,
+        near: false,
+        extras: true,
+        exclude: Vec::new(),
+        known: Vec::new(),
+        failed: Vec::new(),
+        pending: Vec::new(),
     })
 }
 

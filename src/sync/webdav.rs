@@ -8,11 +8,16 @@ use super::{
 use reqwest::Method;
 use reqwest::blocking::{Client, RequestBuilder};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Larger files go to Nextcloud in parts of this size, since servers and the
 /// proxies before them limit how much one request may bring.
 const PART: u64 = 50 * 1024 * 1024;
+/// Parts of a large file that are sent at once.
+const PARTS: usize = 4;
+/// Up to here a file is sent again without regret.
+const SMALL: u64 = 4 * 1024 * 1024;
 const PROPERTIES: &str = r#"<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getcontentlength/><d:getlastmodified/><d:getetag/></d:prop></d:propfind>"#;
 
 pub struct WebDav {
@@ -271,17 +276,36 @@ impl WebDav {
         })?;
         http::check(answer)?;
         let sent = (|| {
-            for (index, start) in (0..size).step_by(self.part as usize).enumerate() {
-                let length = self.part.min(size - start);
-                let answer = send(control, || {
-                    Ok(self
-                        .request("PUT", &format!("{folder}/{:05}", index + 1))
-                        .timeout(time_for(length))
-                        .header("Destination", &target)
-                        .header("OC-Total-Length", size.to_string())
-                        .body(http::part(from, start, length, control)?))
-                })?;
-                http::check(answer)?;
+            let starts: Vec<u64> = (0..size).step_by(self.part as usize).collect();
+            let next = AtomicUsize::new(0);
+            let problem = Mutex::new(None);
+            let work = || {
+                while problem.lock().unwrap().is_none() {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(start) = starts.get(index).copied() else {
+                        return;
+                    };
+                    let length = self.part.min(size - start);
+                    let answer = send(control, || {
+                        Ok(self
+                            .request("PUT", &format!("{folder}/{:05}", index + 1))
+                            .timeout(time_for(length))
+                            .header("Destination", &target)
+                            .header("OC-Total-Length", size.to_string())
+                            .body(http::part(from, start, length, control)?))
+                    });
+                    if let Err(error) = answer.and_then(http::check) {
+                        problem.lock().unwrap().get_or_insert(error);
+                    }
+                }
+            };
+            std::thread::scope(|scope| {
+                for _ in 0..PARTS.min(starts.len()) {
+                    scope.spawn(work);
+                }
+            });
+            if let Some(error) = problem.into_inner().unwrap() {
+                return Err(error);
             }
             self.verify(path, old, control)?;
             let extra = [
@@ -350,6 +374,35 @@ fn parse(text: &str, top: &str) -> Result<Vec<Found>> {
         all.push(found);
     }
     Ok(all)
+}
+
+impl WebDav {
+    /// Asks for a part of a file.
+    fn ask_for(
+        &self,
+        entry: &Entry,
+        start: u64,
+        length: u64,
+    ) -> Result<reqwest::blocking::Response> {
+        let answer = send(&Control::default(), || {
+            Ok(self
+                .request("GET", &self.url(&entry.path))
+                .timeout(http::time_to_read(length))
+                .header("Range", http::range(start, length))
+                .header("Accept-Encoding", "identity"))
+        })?;
+        let tag = answer
+            .headers()
+            .get("ETag")
+            .and_then(|tag| tag.to_str().ok())
+            .map(bare)
+            .unwrap_or_default();
+        let known = bare(&entry.mark.tag);
+        if answer.status().is_success() && !tag.is_empty() && !known.is_empty() && tag != known {
+            return Err(Error::changed());
+        }
+        Ok(answer)
+    }
 }
 
 impl Store for WebDav {
@@ -433,14 +486,19 @@ impl Store for WebDav {
         control: &Arc<Control>,
     ) -> Result<Mark> {
         let size = std::fs::metadata(from)?.len();
-        self.verify(path, old, control)?;
+        let moved = self.uploads.is_none() && !hard_to_move(&join(&self.root, path));
+        // Every question takes its time. A small file that is moved in place
+        // is looked at only before that.
+        if !moved || size > SMALL {
+            self.verify(path, old, control)?;
+        }
         match &self.uploads {
             Some(uploads) if size > self.part => {
                 self.put_in_parts(uploads, path, from, size, time, old, control)?
             }
             // Nextcloud replaces a file only once the new one is complete.
             Some(_) => self.put_whole(&self.url(path), from, size, time, control)?,
-            None if hard_to_move(&join(&self.root, path)) => {
+            None if !moved => {
                 let done = self.put_whole(&self.url(path), from, size, time, control);
                 if done.is_err() && old.is_none() {
                     self.remove(&self.url(path));
@@ -452,7 +510,11 @@ impl Store for WebDav {
                 let temporary = self.url(&join(parent(path), &format!(".ltf-{}.tmp", unique())));
                 let done = self
                     .put_whole(&temporary, from, size, time, control)
-                    .and_then(|()| self.verify(path, old, control))
+                    // Without an old one, the server refuses to replace any.
+                    .and_then(|()| match old {
+                        Some(_) => self.verify(path, old, control),
+                        None => Ok(()),
+                    })
                     .and_then(|()| {
                         self.move_to(&temporary, &self.url(path), old.is_some(), &[], size)
                     });
@@ -526,24 +588,21 @@ impl Store for WebDav {
     }
 
     fn read(&self, entry: &Entry, start: u64, length: u64) -> Result<Vec<u8>> {
-        let answer = send(&Control::default(), || {
-            Ok(self
-                .request("GET", &self.url(&entry.path))
-                .timeout(http::time_to_read(length))
-                .header("Range", http::range(start, length))
-                .header("Accept-Encoding", "identity"))
-        })?;
-        let tag = answer
-            .headers()
-            .get("ETag")
-            .and_then(|tag| tag.to_str().ok())
-            .map(bare)
-            .unwrap_or_default();
-        let known = bare(&entry.mark.tag);
-        if answer.status().is_success() && !tag.is_empty() && !known.is_empty() && tag != known {
-            return Err(Error::changed());
-        }
-        http::part_of(answer, start, length)
+        http::part_of(self.ask_for(entry, start, length)?, start, length)
+    }
+
+    fn stream(
+        &self,
+        entry: &Entry,
+        start: u64,
+        length: u64,
+        take: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> Result<()> {
+        http::stream_of(self.ask_for(entry, start, length)?, start, length, take)
+    }
+
+    fn knows_by_mark(&self) -> bool {
+        true
     }
 
     fn shift(&self, entry: &Entry, to: &str) -> Result<()> {

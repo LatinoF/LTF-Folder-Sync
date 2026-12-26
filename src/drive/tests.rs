@@ -5,7 +5,7 @@ use crate::sync::local::Local;
 use crate::sync::{Control, Entry, Error, Listing, Mark, Result as Done, Rules, Store};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 type Drive = Arc<Files>;
@@ -340,7 +340,11 @@ fn entries_can_be_written_down() {
 /// sometimes breaks off.
 struct Slow {
     place: Local,
-    reads: std::sync::atomic::AtomicU32,
+    reads: AtomicU32,
+    sent: Arc<AtomicU64>,
+    /// Until it answers.
+    wait: Duration,
+    breaks: bool,
 }
 
 impl Store for Slow {
@@ -382,12 +386,31 @@ impl Store for Slow {
         self.place.single(path)
     }
     fn read(&self, entry: &Entry, start: u64, length: u64) -> Done<Vec<u8>> {
-        // 100 ms until it answers, then 3 MB per second.
-        std::thread::sleep(Duration::from_millis(100 + length / 3_000));
-        if self.reads.fetch_add(1, Ordering::Relaxed) % 7 == 3 {
-            return Err(Error::other("broken off"));
-        }
         self.place.read(entry, start, length)
+    }
+    fn stream(
+        &self,
+        entry: &Entry,
+        start: u64,
+        length: u64,
+        take: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> Done<()> {
+        const PIECE: usize = 60_000;
+        std::thread::sleep(self.wait);
+        let breaks = self.breaks && self.reads.fetch_add(1, Ordering::Relaxed) % 7 == 3;
+        let all = self.place.read(entry, start, length)?;
+        for (index, piece) in all.chunks(PIECE).enumerate() {
+            // 3 MB per second.
+            std::thread::sleep(Duration::from_millis(20));
+            if breaks && index == 10 {
+                return Err(Error::other("broken off"));
+            }
+            self.sent.fetch_add(piece.len() as u64, Ordering::Relaxed);
+            if !take(piece) {
+                break;
+            }
+        }
+        Ok(())
     }
     fn shift(&self, entry: &Entry, to: &str) -> Done<()> {
         self.place.shift(entry, to)
@@ -395,16 +418,15 @@ impl Store for Slow {
 }
 
 /// A film that needs twice the speed of one connection.
-#[test]
-fn a_video_plays_without_waiting() {
+fn play(wait: u64, breaks: bool) {
     const SPEED: u64 = 6_000_000;
     const STEP: usize = 250_000;
     let (folder, cache) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let film: Vec<u8> = (0..120_000_000u32).map(|at| (at / 9 % 241) as u8).collect();
     std::fs::write(folder.path().join("film.mkv"), &film).unwrap();
     let slow = Slow {
-        place: Local::new(folder.path(), false),
-        reads: Default::default(),
+        breaks,
+        ..far(folder.path(), wait)
     };
     let files = drive(Box::new(slow), cache.path());
     running(&files, || {
@@ -431,5 +453,112 @@ fn a_video_plays_without_waiting() {
             assert!(late < Duration::from_millis(1_000), "{late:?} late");
         }
         files.close(handle);
+    });
+}
+
+#[test]
+fn a_video_plays_when_downloads_break_off() {
+    play(100, true);
+}
+
+#[test]
+fn a_video_plays_when_the_server_answers_late() {
+    play(1_500, false);
+}
+
+/// Reads like a program that copies, 256 KB at a time.
+fn copy(files: &Files, path: &str) -> Vec<u8> {
+    let handle = files.open_path(path).unwrap();
+    let size = files.info(&handle).size;
+    let mut all = Vec::new();
+    while (all.len() as u64) < size {
+        all.extend(read(files, &handle, all.len() as u64, 262_144));
+    }
+    files.close(handle);
+    all
+}
+
+fn far(folder: &Path, wait: u64) -> Slow {
+    Slow {
+        place: Local::new(folder, false),
+        reads: Default::default(),
+        sent: Default::default(),
+        wait: Duration::from_millis(wait),
+        breaks: false,
+    }
+}
+
+#[test]
+fn a_large_file_is_copied_over_several_connections() {
+    let (folder, cache) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let large: Vec<u8> = (0..90_000_000u32).map(|at| (at / 9 % 241) as u8).collect();
+    std::fs::write(folder.path().join("large"), &large).unwrap();
+    let files = drive(Box::new(far(folder.path(), 1_500)), cache.path());
+    running(&files, || {
+        let begin = Instant::now();
+        assert!(copy(&files, "large") == large);
+        // One connection needs more than 30 seconds.
+        let time = begin.elapsed();
+        assert!(time < Duration::from_secs(12), "{time:?}");
+    });
+}
+
+#[test]
+fn small_files_are_loaded_ahead() {
+    let (folder, cache) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    for at in 0..40 {
+        std::fs::write(folder.path().join(format!("{at:02}")), [at; 100_000]).unwrap();
+    }
+    let files = drive(Box::new(far(folder.path(), 500)), cache.path());
+    running(&files, || {
+        let begin = Instant::now();
+        for at in 0..40 {
+            assert!(copy(&files, &format!("{at:02}")) == [at; 100_000]);
+        }
+        // One after the other needs more than 20 seconds.
+        let time = begin.elapsed();
+        assert!(time < Duration::from_secs(6), "{time:?}");
+        // One of them changes, and another one is deleted.
+        std::fs::write(folder.path().join("05"), "new").unwrap();
+        files.delete("06").unwrap();
+        files.list("").unwrap();
+        assert!(!folder.path().join("06").exists());
+        assert_eq!(files.open_path("06").err(), Some(Refusal::Missing));
+    });
+}
+
+#[test]
+fn a_file_that_was_closed_is_not_loaded_any_more() {
+    let (folder, cache) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    std::fs::write(folder.path().join("film"), vec![7; 200_000_000]).unwrap();
+    let store = far(folder.path(), 100);
+    let sent = store.sent.clone();
+    let files = drive(Box::new(store), cache.path());
+    running(&files, || {
+        let handle = files.open_path("film").unwrap();
+        for at in 0..24 {
+            read(&files, &handle, at * 262_144, 262_144);
+        }
+        files.close(handle);
+        std::thread::sleep(Duration::from_millis(800));
+        let then = sent.load(Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(1_000));
+        assert_eq!(sent.load(Ordering::Relaxed), then);
+        assert!(then < 60_000_000, "{then}");
+    });
+}
+
+#[test]
+fn it_is_known_what_waits() {
+    let (_folder, _cache, files) = local();
+    save(&files, "a.txt", b"one");
+    let handle = files.create("b.txt", false).unwrap();
+    let mut waiting = files.waiting();
+    waiting.sort();
+    assert_eq!(waiting, [("a.txt".into(), false), ("b.txt".into(), false)]);
+    files.close(handle);
+    running(&files, || {
+        settled(&files);
+        assert_eq!(files.waiting(), []);
     });
 }

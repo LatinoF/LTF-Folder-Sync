@@ -9,7 +9,7 @@ use crate::sync::{
     parent, unique,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::os::windows::fs::FileExt;
 use std::path::{Path, PathBuf};
@@ -22,19 +22,22 @@ const FRESH: Duration = Duration::from_secs(30);
 /// After a failure the account is left alone for this long.
 const DOWN: Duration = Duration::from_secs(10);
 const BLOCK: u64 = 1024 * 1024;
-/// Blocks that are asked for at once.
-const LARGEST: usize = 4;
+/// Blocks that are asked for at once. They arrive one after the other, so a
+/// server that takes its time to answer does so only once for all of them.
+const LARGEST: usize = 8;
 /// Connections that load what is read next.
 const LOADERS: usize = 8;
-/// Blocks to have ready for a program that reads from front to back.
-const FAR: usize = 64;
 /// Who read this much in a row goes on with it, such as a video player.
-const WATCHED: u64 = 2 * BLOCK;
+const WATCHED: u64 = BLOCK;
+/// Smaller files are read as a whole, and often one after the other.
+const SMALL: u64 = 8 * BLOCK;
+/// How many of those that come next in a folder are loaded ahead.
+const NEXT: usize = 16;
 /// How often a part is asked for before the program hears about it.
 const TRIES: u32 = 4;
 /// Bytes of files that are kept to be read again.
 const KEPT: u64 = 4 * 1024 * 1024 * 1024;
-const UPLOADS: usize = 3;
+const UPLOADS: usize = 6;
 /// Programs often write a file several times in a row.
 const SETTLE: Duration = Duration::from_millis(1500);
 const SPACE_EVERY: Duration = Duration::from_secs(300);
@@ -225,14 +228,10 @@ impl Stream {
         if data.whole || data.file.is_none() || data.version != self.node.meta().version {
             return None;
         }
-        let end = (self.at + self.window).min(data.blocks.len());
+        let end = self.at.saturating_add(self.window).min(data.blocks.len());
         let first = (self.at..end).find(|block| data.blocks[*block] == Block::Missing)?;
-        // What is needed soon comes in small parts, which are there sooner.
-        let most = match first - self.at {
-            0..4 => 1,
-            4..12 => 2,
-            _ => LARGEST,
-        };
+        // What is needed soon is spread over more connections.
+        let most = if first - self.at < 16 { 4 } else { LARGEST };
         Part::claim(&self.node, &mut data, first, end.min(first + most)).ok()
     }
 }
@@ -245,6 +244,8 @@ struct Reading {
     run: u64,
     /// What `streams` knows.
     told: (usize, usize),
+    /// All of a small file was read.
+    whole: bool,
 }
 /// What is written down about a file that still has to be uploaded.
 #[derive(Serialize, Deserialize)]
@@ -283,6 +284,10 @@ pub struct Files {
     streams: Mutex<Vec<Stream>>,
     more: Condvar,
     ended: AtomicBool,
+    /// Small files that are most likely read next.
+    soon: Mutex<VecDeque<Arc<Node>>>,
+    /// The folder of the small file that was read last, and when.
+    last: Mutex<Option<(String, Instant)>>,
     /// One change to folders and names at a time.
     structure: Mutex<()>,
     /// Told when `progress` is another one.
@@ -403,6 +408,8 @@ impl Files {
             streams: Mutex::default(),
             more: Condvar::new(),
             ended: AtomicBool::new(false),
+            soon: Mutex::default(),
+            last: Mutex::default(),
             structure: Mutex::new(()),
             report,
             settle: SETTLE,
@@ -629,21 +636,26 @@ impl Files {
             let Some(entry) = entry else {
                 return Err(Refusal::Missing);
             };
-            let same = meta.remote.as_ref().is_some_and(|old| {
-                old.mark.size == entry.mark.size && self.store.unchanged(&old.mark, &entry.mark)
-            });
-            if !same {
-                meta.version += 1;
-            }
-            meta.size = entry.mark.size;
-            meta.time = entry.mark.time;
-            meta.remote = Some(entry);
+            self.renew(&mut meta, entry);
         }
         meta.opens += 1;
         meta.used = Instant::now();
         let path = meta.path.clone();
         drop(meta);
         Ok(Handle::new(path, Some(node)))
+    }
+
+    /// Takes over how a file is in the account.
+    fn renew(&self, meta: &mut Meta, entry: Entry) {
+        let same = meta.remote.as_ref().is_some_and(|old| {
+            old.mark.size == entry.mark.size && self.store.unchanged(&old.mark, &entry.mark)
+        });
+        if !same {
+            meta.version += 1;
+        }
+        meta.size = entry.mark.size;
+        meta.time = entry.mark.time;
+        meta.remote = Some(entry);
     }
 
     pub fn info(&self, handle: &Handle) -> Info {
@@ -775,7 +787,8 @@ impl Files {
             }
             let part = Part::claim(node, &mut data, block, last.min(block + LARGEST))?;
             drop(data);
-            let loaded = self.load(part);
+            let loaded = self.load(&part, &|_| true);
+            drop(part);
             if let Err(error) = loaded {
                 tries += 1;
                 // A line that broke off is no reason to disturb the program.
@@ -792,24 +805,57 @@ impl Files {
         }
     }
 
-    fn load(&self, part: Part) -> Result<()> {
+    /// Gets a part, as long as the blocks are `wanted`. Each can be read as
+    /// soon as it is there.
+    fn load(&self, part: &Part, wanted: &dyn Fn(usize) -> bool) -> Result<()> {
         let start = part.blocks.start as u64 * BLOCK;
         let length = (part.blocks.end as u64 * BLOCK).min(part.size) - start;
-        let bytes = self.store.read(&part.entry, start, length)?;
-        if bytes.len() as u64 != length {
+        let mut bytes: Vec<u8> = Vec::with_capacity(BLOCK as usize);
+        let (mut arrived, mut block) = (0, part.blocks.start);
+        let mut done = Ok(true);
+        self.store
+            .stream(&part.entry, start, length, &mut |mut piece| {
+                while !piece.is_empty() {
+                    let (now, rest) = piece.split_at(piece.len().min(BLOCK as usize - bytes.len()));
+                    bytes.extend_from_slice(now);
+                    piece = rest;
+                    arrived += now.len() as u64;
+                    if bytes.len() as u64 == BLOCK || arrived == length {
+                        done = self.keep(part, block, &bytes);
+                        bytes.clear();
+                        block += 1;
+                        let more = matches!(done, Ok(true));
+                        if !more || (block < part.blocks.end && !wanted(block)) {
+                            done = done.clone().map(|_| false);
+                            return false;
+                        }
+                    }
+                }
+                true
+            })?;
+        // It ended without anybody wanting it to.
+        if done? && arrived != length {
             return Err(Error::other("The download was interrupted"));
         }
+        Ok(())
+    }
+
+    /// Writes a block down. Returns whether the next one is of any use.
+    fn keep(&self, part: &Part, block: usize, bytes: &[u8]) -> Result<bool> {
         let mut data = part.node.data();
         // Written to in the meantime, or another version by now.
         if data.whole || data.version != part.version {
-            return Ok(());
+            return Ok(false);
         }
-        if let Some(file) = &data.file {
-            write_at(file, &bytes, start)?;
-            data.blocks[part.blocks.clone()].fill(Block::Here);
-            data.whole = data.blocks.iter().all(|block| *block == Block::Here);
-        }
-        Ok(())
+        let Some(file) = &data.file else {
+            return Ok(false);
+        };
+        write_at(file, bytes, block as u64 * BLOCK)?;
+        data.blocks[block] = Block::Here;
+        data.whole = data.blocks.iter().all(|block| *block == Block::Here);
+        drop(data);
+        part.node.arrived.notify_all();
+        Ok(true)
     }
 
     /// Notes where a program reads, so that `ahead` can be there first.
@@ -831,9 +877,12 @@ impl Files {
                 reading.next = start + length;
             }
             let window = match reading.run {
-                run if run >= 4 * WATCHED => FAR,
-                run if run >= WATCHED => FAR / 4,
-                run if run >= WATCHED / 2 => 4,
+                run if run >= 32 * WATCHED => 128,
+                run if run >= 4 * WATCHED => 64,
+                run if run >= WATCHED => 16,
+                run if run >= WATCHED / 4 => 8,
+                // Most likely all of it is going to be read.
+                _ if start == 0 && node.meta().size <= SMALL => 8,
                 _ => 0,
             };
             let place = ((reading.next / BLOCK) as usize, window);
@@ -880,12 +929,30 @@ impl Files {
                 .filter(|stream| stream.pause.is_none_or(|end| end < Instant::now()))
                 .find_map(|stream| Some((stream.id, stream.next()?)));
             let Some((id, part)) = part else {
+                // Nobody waits for anything, so there is time for these.
+                if let Some(part) = self.next_small() {
+                    drop(streams);
+                    // Whoever opens it tries again, and hears about it.
+                    let _ = self.load(&part, &|_| !self.ended.load(Ordering::Relaxed));
+                    drop(part);
+                    streams = self.streams();
+                    continue;
+                }
                 let waited = self.more.wait_timeout(streams, Duration::from_secs(2));
                 streams = waited.unwrap_or_else(|error| error.into_inner()).0;
                 continue;
             };
             drop(streams);
-            let loaded = self.load(part);
+            // Not when the file was closed or is read somewhere else by now.
+            let wanted = |block: usize| {
+                !self.ended.load(Ordering::Relaxed)
+                    && self.streams().iter().any(|stream| {
+                        let end = stream.at.saturating_add(stream.window);
+                        stream.id == id && (stream.at.saturating_sub(LARGEST)..end).contains(&block)
+                    })
+            };
+            let loaded = self.load(&part, &wanted);
+            drop(part);
             streams = self.streams();
             if let Some(stream) = streams.iter_mut().find(|stream| stream.id == id) {
                 match loaded {
@@ -903,6 +970,74 @@ impl Files {
         }
     }
 
+    /// Notes that a small file was read as a whole. With the second one in a
+    /// row, those that come next in the folder are loaded ahead.
+    fn finished(&self, path: &str) {
+        let (folder, here) = (key(parent(path)), key(path));
+        {
+            let mut last = self.last.lock().unwrap();
+            let before = last.replace((folder.clone(), Instant::now()));
+            if !before.is_some_and(|(before, since)| {
+                before == folder && since.elapsed() < Duration::from_secs(15)
+            }) {
+                return;
+            }
+        }
+        let mut state = self.state();
+        let Some(known) = state.folders.get(&folder) else {
+            return;
+        };
+        let mut next: Vec<(String, Entry)> = known
+            .entries
+            .iter()
+            .filter(|(key, entry)| {
+                **key > here && !entry.dir && (1..=SMALL).contains(&entry.mark.size)
+            })
+            .map(|(key, entry)| (key.clone(), entry.clone()))
+            .collect();
+        next.sort_by(|a, b| a.0.cmp(&b.0));
+        next.truncate(NEXT);
+        let mut nodes = VecDeque::new();
+        for (key, entry) in next {
+            let node = state
+                .nodes
+                .entry(key)
+                .or_insert_with(|| Node::new(entry.path.clone(), None, unique()))
+                .clone();
+            {
+                let mut meta = node.meta();
+                if meta.dirty || meta.opens > 0 {
+                    continue;
+                }
+                self.renew(&mut meta, entry);
+                meta.used = Instant::now();
+            }
+            nodes.push_back(node);
+        }
+        drop(state);
+        let _streams = self.streams();
+        *self.soon.lock().unwrap() = nodes;
+        self.more.notify_all();
+    }
+
+    /// What to load of the files that are read soon.
+    fn next_small(&self) -> Option<Part> {
+        loop {
+            let node = self.soon.lock().unwrap().pop_front()?;
+            let mut data = node.data();
+            if node.meta().gone || self.prepare(&node, &mut data).is_err() || data.whole {
+                continue;
+            }
+            let end = data.blocks.len();
+            let Some(first) = data.blocks.iter().position(|one| *one == Block::Missing) else {
+                continue;
+            };
+            if let Ok(part) = Part::claim(&node, &mut data, first, end) {
+                return Some(part);
+            }
+        }
+    }
+
     pub fn read(&self, handle: &Handle, start: u64, buffer: &mut [u8]) -> Answer<usize> {
         let node = handle.node.as_ref().ok_or(Refusal::Denied)?;
         let size = node.meta.lock().unwrap().size;
@@ -915,6 +1050,16 @@ impl Files {
         }
         let length = buffer.len().min((size - start) as usize);
         self.follow(handle, node, start, length as u64);
+        let whole = {
+            let mut reading = handle.reading.lock().unwrap();
+            let whole = !reading.whole && size <= SMALL && reading.run >= size;
+            reading.whole |= whole;
+            whole
+        };
+        if whole {
+            let path = node.meta().path.clone();
+            self.finished(&path);
+        }
         let data = self.need(node, node.data(), start, start + length as u64)?;
         let file = data.file.as_ref().ok_or(Refusal::Failed)?;
         let mut done = 0;
@@ -1333,6 +1478,14 @@ impl Files {
             .store
             .put(&path, &file, time, remote.as_ref(), control)
             .map(|mark| {
+                if self.store.knows_by_mark() {
+                    return Entry {
+                        path: path.clone(),
+                        dir: false,
+                        mark,
+                        id: String::new(),
+                    };
+                }
                 self.store.single(&path).unwrap_or_else(|_| {
                     guessed = true;
                     Entry {
@@ -1474,6 +1627,18 @@ impl Files {
             }
         }
         progress
+    }
+
+    /// Files that are not in the account yet, and whether that failed so far.
+    pub fn waiting(&self) -> Vec<(String, bool)> {
+        let state = self.state();
+        let nodes = state.nodes.values();
+        nodes
+            .filter_map(|node| {
+                let meta = node.meta();
+                (meta.dirty && !meta.gone).then(|| (meta.path.clone(), !meta.trouble.is_empty()))
+            })
+            .collect()
     }
 
     /// Whether a program is writing to a file.

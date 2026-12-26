@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Must be a multiple of 256 KiB.
-const PART: u64 = 40 * 256 * 1024;
+const PART: u64 = 160 * 256 * 1024;
 /// Smaller files are sent with their name and date in one request.
 const SMALL: u64 = 4 * 1024 * 1024;
 const SCOPE: &str = "https://www.googleapis.com/auth/drive";
@@ -743,6 +743,27 @@ impl Google {
     }
 }
 
+impl Google {
+    /// Asks for a part of a file.
+    fn ask_for(
+        &self,
+        entry: &Entry,
+        start: u64,
+        length: u64,
+    ) -> Result<reqwest::blocking::Response> {
+        let url = self.files(&format!(
+            "/{}?alt=media&supportsAllDrives=true",
+            encode(&entry.id)
+        ));
+        self.send(&Control::default(), |client| {
+            Ok(client
+                .get(&url)
+                .header("Range", http::range(start, length))
+                .timeout(http::time_to_read(length)))
+        })
+    }
+}
+
 impl Store for Google {
     fn list(&self, rules: &Rules, control: &Arc<Control>) -> Result<Listing> {
         let listing = Mutex::new(Listing::default());
@@ -928,17 +949,17 @@ impl Store for Google {
     }
 
     fn read(&self, entry: &Entry, start: u64, length: u64) -> Result<Vec<u8>> {
-        let url = self.files(&format!(
-            "/{}?alt=media&supportsAllDrives=true",
-            encode(&entry.id)
-        ));
-        let answer = self.send(&Control::default(), |client| {
-            Ok(client
-                .get(&url)
-                .header("Range", http::range(start, length))
-                .timeout(http::time_to_read(length)))
-        })?;
-        http::part_of(answer, start, length)
+        http::part_of(self.ask_for(entry, start, length)?, start, length)
+    }
+
+    fn stream(
+        &self,
+        entry: &Entry,
+        start: u64,
+        length: u64,
+        take: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> Result<()> {
+        http::stream_of(self.ask_for(entry, start, length)?, start, length, take)
     }
 
     fn shift(&self, entry: &Entry, to: &str) -> Result<()> {

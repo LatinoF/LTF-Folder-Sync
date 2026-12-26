@@ -16,6 +16,10 @@ pub fn client(any_certificate: bool) -> Result<Client> {
         .user_agent(concat!("LTF Folder Sync/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(20))
         .timeout(None)
+        // Many servers limit the speed of each connection, and with HTTP/2 all
+        // requests would share one.
+        .http1_only()
+        .pool_idle_timeout(Duration::from_secs(60))
         .danger_accept_invalid_certs(any_certificate)
         .build()
         .map_err(|error| Error::fatal(error.to_string()))
@@ -118,6 +122,21 @@ pub fn save(mut answer: Response, to: &Path, control: &Arc<Control>) -> Result<(
 
 /// The part of a file that was asked for with `Range`.
 pub fn part_of(answer: Response, start: u64, length: u64) -> Result<Vec<u8>> {
+    let mut data = Vec::with_capacity(length as usize);
+    stream_of(answer, start, length, &mut |piece| {
+        data.extend_from_slice(piece);
+        true
+    })?;
+    Ok(data)
+}
+
+/// The same, piece by piece as it arrives, until `take` wants no more.
+pub fn stream_of(
+    answer: Response,
+    start: u64,
+    length: u64,
+    take: &mut dyn FnMut(&[u8]) -> bool,
+) -> Result<()> {
     use std::io::Read;
     if answer.status().as_u16() == 416 {
         return Err(Error::changed());
@@ -129,12 +148,15 @@ pub fn part_of(answer: Response, start: u64, length: u64) -> Result<Vec<u8>> {
         std::io::copy(&mut answer.by_ref().take(start), &mut std::io::sink())
             .map_err(interrupted)?;
     }
-    let mut data = Vec::with_capacity(length as usize);
-    answer
-        .take(length)
-        .read_to_end(&mut data)
-        .map_err(interrupted)?;
-    Ok(data)
+    let mut answer = answer.take(length);
+    let mut piece = vec![0; 64 * 1024];
+    loop {
+        match answer.read(&mut piece).map_err(interrupted)? {
+            0 => return Ok(()),
+            size if !take(&piece[..size]) => return Ok(()),
+            _ => {}
+        }
+    }
 }
 
 pub fn range(start: u64, length: u64) -> String {

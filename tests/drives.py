@@ -50,6 +50,28 @@ def same(one, two):
     return not names and not exact[1] + exact[2] and all(same(one / name, two / name) for name in found.common_dirs)
 
 
+def shown_to_explorer(pid):
+    """Whether the app tells Explorer about a file, as raw data; app.py takes it apart."""
+    kernel = ctypes.WinDLL("kernel32")
+    kernel.OpenFileMappingW.restype = kernel.MapViewOfFile.restype = ctypes.c_void_p
+    kernel.OpenFileMappingW.argtypes = [w.DWORD, w.BOOL, w.LPCWSTR]
+    kernel.MapViewOfFile.argtypes = [ctypes.c_void_p, w.DWORD, w.DWORD, w.DWORD, ctypes.c_size_t]
+    kernel.UnmapViewOfFile.argtypes = kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+
+    def shared(name, size):
+        section = kernel.OpenFileMappingW(4, False, name)
+        view = section and kernel.MapViewOfFile(section, 4, 0, 0, 0)
+        data = ctypes.string_at(view, size) if view else b""
+        if view:
+            kernel.UnmapViewOfFile(view)
+        if section:
+            kernel.CloseHandle(section)
+        return data
+    name = f"Local\\LTF Folder Sync badges 1 test {pid}"
+    head = shared(name, 8)
+    return shared(f"{name} {int.from_bytes(head, 'little')}", 4096) if head else b""
+
+
 def run(*command):
     return subprocess.run(command, capture_output=True, text=True, creationflags=0x08000000)
 
@@ -60,7 +82,7 @@ def explorer(of):
     return run("powershell", "-NoProfile", "-Command", script).stdout.strip()
 
 
-with Desktop(data, LTF_HIDDEN_TEST="1", LTF_START_PAGE="drives") as desktop:
+with Desktop(data, LTF_HIDDEN_TEST="1", LTF_START_PAGE="drives", LTF_BADGES="1") as desktop:
     import comtypes.client
     comtypes.client.GetModule("UIAutomationCore.dll")
     from comtypes.gen import UIAutomationClient as uia
@@ -104,6 +126,11 @@ with Desktop(data, LTF_HIDDEN_TEST="1", LTF_START_PAGE="drives") as desktop:
     wait("switched off, it is gone", lambda: not inside.exists() and drive.exists())
     toggle()
     wait("switched on, it is back", lambda: inside.exists() and os.listdir(inside) == ["deep.txt"], 15)
+    told = lambda: f"{letter.lower()}/badge.bin".encode() in shown_to_explorer(desktop.pid(background))
+    (drive / "Badge.bin").write_bytes(bytes(20_000_000))
+    wait("Explorer is told what is being uploaded", told, 5)
+    wait("and when it is done", lambda: not told() and (there / "Badge.bin").exists() and (there / "Badge.bin").stat().st_size == 20_000_000, 20)
+    (drive / "Badge.bin").unlink()
     (drive / "New.txt").write_text("one")
     wait("a new file arrives", lambda: (there / "New.txt").exists() and (there / "New.txt").read_text() == "one")
     with open(drive / "New.txt", "a") as file:

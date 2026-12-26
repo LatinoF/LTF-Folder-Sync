@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Must be a multiple of 320 KiB.
-const PART: u64 = 32 * 320 * 1024;
+const PART: u64 = 128 * 320 * 1024;
 const SCOPES: &str = "offline_access User.Read Files.ReadWrite";
 const FIELDS: &str = "id,name,size,file,folder,package,remoteItem,cTag,fileSystemInfo";
 
@@ -333,6 +333,28 @@ impl OneDrive {
     }
 }
 
+impl OneDrive {
+    /// Asks for a part of a file.
+    fn ask_for(
+        &self,
+        entry: &Entry,
+        start: u64,
+        length: u64,
+    ) -> Result<reqwest::blocking::Response> {
+        let url = format!(
+            "{}/me/drive/items/{}/content",
+            self.graph,
+            encode(&entry.id)
+        );
+        self.send(&Control::default(), |client| {
+            Ok(client
+                .get(&url)
+                .header("Range", http::range(start, length))
+                .timeout(http::time_to_read(length)))
+        })
+    }
+}
+
 impl Store for OneDrive {
     fn list(&self, rules: &Rules, control: &Arc<Control>) -> Result<Listing> {
         let listing = Mutex::new(Listing::default());
@@ -507,18 +529,17 @@ impl Store for OneDrive {
     }
 
     fn read(&self, entry: &Entry, start: u64, length: u64) -> Result<Vec<u8>> {
-        let url = format!(
-            "{}/me/drive/items/{}/content",
-            self.graph,
-            encode(&entry.id)
-        );
-        let answer = self.send(&Control::default(), |client| {
-            Ok(client
-                .get(&url)
-                .header("Range", http::range(start, length))
-                .timeout(http::time_to_read(length)))
-        })?;
-        http::part_of(answer, start, length)
+        http::part_of(self.ask_for(entry, start, length)?, start, length)
+    }
+
+    fn stream(
+        &self,
+        entry: &Entry,
+        start: u64,
+        length: u64,
+        take: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> Result<()> {
+        http::stream_of(self.ask_for(entry, start, length)?, start, length, take)
     }
 
     fn shift(&self, entry: &Entry, to: &str) -> Result<()> {

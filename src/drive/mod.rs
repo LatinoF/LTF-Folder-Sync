@@ -6,6 +6,7 @@ pub mod files;
 pub mod tests;
 pub mod winfsp;
 
+use crate::badges::status::Badge;
 use crate::events::{self, AppEvent};
 use crate::settings::{self, CloudDrive};
 use crate::sync::{Kind, Space};
@@ -178,6 +179,33 @@ impl Drives {
                 (key.clone(), status)
             })
             .collect()
+    }
+
+    /// The files that are on their way to an account, for the badges.
+    pub fn uploads(&self) -> Vec<(PathBuf, Badge)> {
+        let mut all: Vec<_> = self
+            .running
+            .values()
+            .filter_map(|drive| {
+                let files = drive.shared.lock().unwrap().files.clone()?;
+                Some((drive.letter.clone(), files.waiting()))
+            })
+            .flat_map(|(letter, waiting)| {
+                waiting.into_iter().map(move |(path, failed)| {
+                    let path = PathBuf::from(format!("{letter}\\{}", path.replace('/', "\\")));
+                    (
+                        path,
+                        if failed {
+                            Badge::Problem
+                        } else {
+                            Badge::Syncing
+                        },
+                    )
+                })
+            })
+            .collect();
+        all.sort();
+        all
     }
 
     /// Whether a program is writing to one of the drives.

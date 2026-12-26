@@ -1,3 +1,8 @@
+## v1.5.0 - 2026-12-26
+- **Type:** minor
+- **Description:** Files on a drive that are being uploaded have a badge in Explorer, and drives download and upload faster.
+- **Notes:** Small files that are copied one after the other are loaded ahead. Six files are uploaded at once.
+
 ## v1.4.3 - 2026-12-26
 - **Type:** patch
 - **Description:** The badges in Explorer are at the bottom left again.

@@ -34,7 +34,7 @@ pub const CLASSES: [(u32, u16, u16, [u8; 8]); 4] = [
 ];
 
 /// From the least to the most important, for a folder in several syncs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Badge {
     Off = 1,
     InSync = 2,

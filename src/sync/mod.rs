@@ -418,6 +418,27 @@ pub trait Store: Send + Sync {
     /// Part of a file, shorter only at its end. When the place can tell that
     /// the file is another one by now, it fails with `Kind::Changed`.
     fn read(&self, entry: &Entry, start: u64, length: u64) -> Result<Vec<u8>>;
+    /// As `read`, but gives each piece away as soon as it is there, until
+    /// `take` wants no more. Fewer pieces than there should be are no error.
+    fn stream(
+        &self,
+        entry: &Entry,
+        start: u64,
+        length: u64,
+        take: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> Result<()> {
+        const PIECE: u64 = 4 * 1024 * 1024;
+        for at in (start..start + length).step_by(PIECE as usize) {
+            if !take(&self.read(entry, at, PIECE.min(start + length - at))?) {
+                break;
+            }
+        }
+        Ok(())
+    }
+    /// Whether an entry is known with what `put` returns, without an id.
+    fn knows_by_mark(&self) -> bool {
+        false
+    }
     /// Moves a file or folder with all that is in it. Nothing is at `to`, and
     /// the folder for it is there.
     fn shift(&self, entry: &Entry, to: &str) -> Result<()>;

@@ -257,7 +257,7 @@ fn explorer_sees_what_the_app_knows() {
     };
     let mut publisher = Publisher::new(name.clone());
     assert_eq!(
-        publisher.show(std::slice::from_ref(&sync)),
+        publisher.show(std::slice::from_ref(&sync), Uploads::new()),
         Changed::Everything
     );
     assert_eq!(library.badge(&work), Some(Badge::Syncing));
@@ -272,7 +272,8 @@ fn explorer_sees_what_the_app_knows() {
         ],
     );
     sync.badge = Badge::InSync;
-    let Changed::Paths(mut paths) = publisher.show(std::slice::from_ref(&sync)) else {
+    let Changed::Paths(mut paths) = publisher.show(std::slice::from_ref(&sync), Uploads::new())
+    else {
         panic!("too much");
     };
     paths.sort();
@@ -292,7 +293,7 @@ fn explorer_sees_what_the_app_knows() {
     assert_eq!(library.badge(folder.path()), None);
     // Nothing new.
     assert_eq!(
-        publisher.show(std::slice::from_ref(&sync)),
+        publisher.show(std::slice::from_ref(&sync), Uploads::new()),
         Changed::Paths(Vec::new())
     );
 
@@ -302,7 +303,7 @@ fn explorer_sees_what_the_app_knows() {
 
     sync.badge = Badge::Problem;
     sync.failed = vec!["Sub/a.txt".into()];
-    let Changed::Paths(paths) = publisher.show(std::slice::from_ref(&sync)) else {
+    let Changed::Paths(paths) = publisher.show(std::slice::from_ref(&sync), Uploads::new()) else {
         panic!("too much");
     };
     assert_eq!(paths.len(), 3);
@@ -312,16 +313,32 @@ fn explorer_sees_what_the_app_knows() {
     sync.badge = Badge::Off;
     sync.failed.clear();
     assert_eq!(
-        publisher.show(std::slice::from_ref(&sync)),
+        publisher.show(std::slice::from_ref(&sync), Uploads::new()),
         Changed::Everything
     );
     assert_eq!(library.badge(&work.join("Sub")), Some(Badge::Off));
+
+    // A file on its way to an account, next to one that is there.
+    let up = folder.path().join("Drive").join("Film.mkv");
+    std::fs::create_dir_all(up.parent().unwrap()).unwrap();
+    std::fs::write(&up, "").unwrap();
+    let mut tell = |uploads: Uploads| publisher.show(std::slice::from_ref(&sync), uploads);
+    let changed = Changed::Paths(vec![up.clone()]);
+    assert_eq!(tell(vec![(up.clone(), Badge::Syncing)]), changed);
+    assert_eq!(library.badge(&up), Some(Badge::Syncing));
+    assert_eq!(library.badge(up.parent().unwrap()), None);
+    assert_eq!(library.badge(&up.with_extension("txt")), None);
+    assert_eq!(library.badge(&work), Some(Badge::Off));
+    assert_eq!(tell(vec![(up.clone(), Badge::Problem)]), changed);
+    assert_eq!(library.badge(&up), Some(Badge::Problem));
+    assert_eq!(tell(Vec::new()), changed);
+    assert_eq!(library.badge(&up), None);
 
     // The app ended, and another one started.
     drop(publisher);
     assert_eq!(library.badge(&work), None);
     let mut publisher = Publisher::new(name);
     sync.badge = Badge::InSync;
-    publisher.show(std::slice::from_ref(&sync));
+    publisher.show(std::slice::from_ref(&sync), Uploads::new());
     assert_eq!(library.badge(&work.join("Sub")), Some(Badge::InSync));
 }

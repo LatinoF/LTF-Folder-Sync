@@ -2,7 +2,7 @@
 //! to go on without the window. It has no user interface of its own; see
 //! `link`.
 
-use crate::badges::Badges;
+use crate::badges::{Badges, Uploads};
 use crate::drive::Drives;
 use crate::engine::Engine;
 use crate::events::{self, AppEvent};
@@ -54,6 +54,8 @@ struct Background {
     engine: Engine,
     drives: Drives,
     badges: Badges,
+    /// Files on drives that are not in their account yet.
+    uploads: Uploads,
     /// The state of the drives is shown soon.
     drives_changed: bool,
     /// The sign-in that waits for the browser.
@@ -107,6 +109,7 @@ pub fn run(by_windows: bool) {
         engine,
         drives: Drives::default(),
         badges: Badges::default(),
+        uploads: Uploads::new(),
         drives_changed: false,
         signing_in: None,
         frame: None,
@@ -314,7 +317,7 @@ impl Background {
                     }
                     DRIVES_TIMER => {
                         self.drives_changed = false;
-                        self.state.drives = self.drives.statuses();
+                        self.show_drives();
                     }
                     MEMORY_TIMER => release_memory(),
                     ALONE_TIMER if self.window.is_null() => self.exit(),
@@ -343,7 +346,7 @@ impl Background {
             Command::Settings(settings) => {
                 self.engine.configure(&settings);
                 self.drives.configure(&settings.drives);
-                self.state.drives = self.drives.statuses();
+                self.show_drives();
                 self.settings = *settings;
                 self.schedule();
             }
@@ -461,9 +464,23 @@ impl Background {
             unsafe { SetTimer(self.hwnd, PROGRESS_TIMER, pause, None) };
         }
         self.state.statuses.clone_from(&self.engine.statuses);
-        self.badges.show(|| self.engine.badges());
+        self.show_badges();
         self.state.paused = self.engine.paused;
         self.state.activity = self.engine.activity_round();
+    }
+
+    fn show_badges(&mut self) {
+        let (engine, uploads) = (&self.engine, &self.uploads);
+        self.badges.show(|| (engine.badges(), uploads.clone()));
+    }
+
+    fn show_drives(&mut self) {
+        self.state.drives = self.drives.statuses();
+        let uploads = self.drives.uploads();
+        if self.uploads != uploads {
+            self.uploads = uploads;
+            self.show_badges();
+        }
     }
 
     fn sign_in(&mut self, form: accounts::SignIn) {

@@ -1,3 +1,8 @@
+## v1.4.3 - 2026-12-26
+- **Type:** patch
+- **Description:** The badges in Explorer are at the bottom left again.
+- **Notes:** To get them, switch the badges off and on.
+
 ## v1.4.2 - 2026-12-26
 - **Type:** patch
 - **Description:** Videos on drives play without waiting, and the badges in Explorer are at the right.

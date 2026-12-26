@@ -73,7 +73,7 @@ Switch them on under **Settings > Sync > Sync status in Explorer**. Windows asks
 
 - They are on folders of this PC, network drives, and shares, while the app runs. A file on this PC that was changed after the last sync loses its check at once; on a network drive or share, with the next sync.
 - Files that are left out, links, and extra files on the right side of a backup have none.
-- They are at the bottom right of the icon. If an update brings new ones, the setting says so: switch it off and on, and restart Explorer.
+- They are at the bottom left of the icon. If an update brings new ones, the setting says so: switch it off and on, and restart Explorer.
 - Windows shows only the first 15 kinds of badges of all programs together, and this app adds four. Others may disappear, such as those for symbolic links.
 - Switch them off before you delete the app, so that nothing stays in Windows.
 

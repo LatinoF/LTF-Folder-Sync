@@ -529,7 +529,7 @@ impl Store for WebDav {
         let answer = send(&Control::default(), || {
             Ok(self
                 .request("GET", &self.url(&entry.path))
-                .timeout(time_for(length))
+                .timeout(http::time_to_read(length))
                 .header("Range", http::range(start, length))
                 .header("Accept-Encoding", "identity"))
         })?;

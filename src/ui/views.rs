@@ -121,6 +121,8 @@ impl MainWindow {
         let wait = self.badges && self.badges_wait;
         let note = if wait {
             "Explorer has to restart, which closes its windows"
+        } else if self.badges && self.badges_old {
+            "Switch it off and on to get the new badges"
         } else {
             "Badges on synced folders and files"
         };

@@ -239,7 +239,7 @@ fn explorer_sees_what_the_app_knows() {
     };
     let library = Library::load(folder.path());
     let icons = library.icons();
-    assert!(icons[1].ends_with(r"\in-sync.ico"), "{icons:?}");
+    assert!(icons[1].ends_with(r"\in-sync-right.ico"), "{icons:?}");
     // The app does not run.
     assert_eq!(library.badge(&work), None);
 

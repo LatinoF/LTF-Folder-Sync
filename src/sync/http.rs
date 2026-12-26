@@ -26,6 +26,11 @@ pub fn time_for(size: u64) -> Duration {
     Duration::from_secs(300 + size / 20_000)
 }
 
+/// For a part that a program waits for: a dead line has to be noticed sooner.
+pub fn time_to_read(length: u64) -> Duration {
+    Duration::from_secs(20 + length / 30_000)
+}
+
 /// The reason without the address, which can have private parts.
 fn reason(error: reqwest::Error) -> String {
     let error = error.without_url();

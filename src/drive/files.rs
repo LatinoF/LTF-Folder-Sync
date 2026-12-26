@@ -13,8 +13,8 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::os::windows::fs::FileExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 /// How long the content of a folder is taken for granted.
@@ -22,8 +22,16 @@ const FRESH: Duration = Duration::from_secs(30);
 /// After a failure the account is left alone for this long.
 const DOWN: Duration = Duration::from_secs(10);
 const BLOCK: u64 = 1024 * 1024;
-/// Blocks to get at once when a file is read from front to back.
-const AHEAD: u64 = 8;
+/// Blocks that are asked for at once.
+const LARGEST: usize = 4;
+/// Connections that load what is read next.
+const LOADERS: usize = 8;
+/// Blocks to have ready for a program that reads from front to back.
+const FAR: usize = 64;
+/// Who read this much in a row goes on with it, such as a video player.
+const WATCHED: u64 = 2 * BLOCK;
+/// How often a part is asked for before the program hears about it.
+const TRIES: u32 = 4;
 /// Bytes of files that are kept to be read again.
 const KEPT: u64 = 4 * 1024 * 1024 * 1024;
 const UPLOADS: usize = 3;
@@ -120,21 +128,124 @@ struct Meta {
     used: Instant,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Block {
+    Missing,
+    /// Somebody is getting it.
+    Coming,
+    Here,
+}
+
 #[derive(Default)]
 struct Data {
     file: Option<File>,
-    have: Vec<bool>,
+    blocks: Vec<Block>,
     whole: bool,
     version: u64,
 }
 
 struct Node {
+    /// Itself.
+    own: Weak<Node>,
     id: String,
     meta: Mutex<Meta>,
-    // Taken before `meta` and the state, never after them.
+    // Taken before `meta` and the state, never after them. Nobody waits for
+    // the network with it.
     data: Mutex<Data>,
+    /// Told when blocks are no longer `Coming`.
+    arrived: Condvar,
 }
 
+/// Blocks of a file that one thread gets. Those that did not arrive are
+/// missing again when this is dropped.
+struct Part {
+    node: Arc<Node>,
+    entry: Entry,
+    size: u64,
+    version: u64,
+    blocks: std::ops::Range<usize>,
+}
+
+impl Part {
+    /// From `first` on, as many as are missing in a row before `end`.
+    fn claim(node: &Node, data: &mut Data, first: usize, end: usize) -> Answer<Self> {
+        let (entry, size) = {
+            let meta = node.meta.lock().unwrap();
+            (meta.remote.clone(), meta.size)
+        };
+        let entry = entry.ok_or(Refusal::Failed)?;
+        let count = data.blocks[first..end]
+            .iter()
+            .take_while(|block| **block == Block::Missing)
+            .count();
+        let blocks = first..first + count;
+        data.blocks[blocks.clone()].fill(Block::Coming);
+        Ok(Self {
+            node: node.own.upgrade().ok_or(Refusal::Failed)?,
+            entry,
+            size,
+            version: data.version,
+            blocks,
+        })
+    }
+}
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        let mut data = self.node.data();
+        if data.version == self.version
+            && let Some(blocks) = data.blocks.get_mut(self.blocks.clone())
+        {
+            for block in blocks.iter_mut().filter(|block| **block == Block::Coming) {
+                *block = Block::Missing;
+            }
+        }
+        drop(data);
+        self.node.arrived.notify_all();
+    }
+}
+
+/// Where a program reads a file from front to back.
+struct Stream {
+    /// Of the handle.
+    id: u64,
+    node: Arc<Node>,
+    /// The block it is at, and how many to have from there on.
+    at: usize,
+    window: usize,
+    /// Failures in a row, and until when to leave it alone after some.
+    failures: u32,
+    pause: Option<Instant>,
+}
+
+impl Stream {
+    /// The next part to get, if there is one.
+    fn next(&self) -> Option<Part> {
+        let mut data = self.node.data();
+        if data.whole || data.file.is_none() || data.version != self.node.meta().version {
+            return None;
+        }
+        let end = (self.at + self.window).min(data.blocks.len());
+        let first = (self.at..end).find(|block| data.blocks[*block] == Block::Missing)?;
+        // What is needed soon comes in small parts, which are there sooner.
+        let most = match first - self.at {
+            0..4 => 1,
+            4..12 => 2,
+            _ => LARGEST,
+        };
+        Part::claim(&self.node, &mut data, first, end.min(first + most)).ok()
+    }
+}
+
+/// How a handle reads.
+#[derive(Default)]
+struct Reading {
+    next: u64,
+    /// Bytes in a row.
+    run: u64,
+    /// What `streams` knows.
+    told: (usize, usize),
+}
 /// What is written down about a file that still has to be uploaded.
 #[derive(Serialize, Deserialize)]
 struct Waiting {
@@ -148,6 +259,8 @@ pub struct Handle {
     path: Mutex<String>,
     node: Option<Arc<Node>>,
     wrote: AtomicBool,
+    id: u64,
+    reading: Mutex<Reading>,
     /// The content of a folder as this handle lists it.
     pub list: Mutex<Option<Arc<Vec<Info>>>>,
 }
@@ -165,6 +278,11 @@ pub struct Files {
     folder: PathBuf,
     state: Mutex<State>,
     changed: Condvar,
+    /// Files that are read from front to back. Never taken with another lock
+    /// held; the last one is read right now.
+    streams: Mutex<Vec<Stream>>,
+    more: Condvar,
+    ended: AtomicBool,
     /// One change to folders and names at a time.
     structure: Mutex<()>,
     /// Told when `progress` is another one.
@@ -265,7 +383,7 @@ impl Files {
                 (meta.size, meta.time, meta.dirty) = (size, waiting.time, true);
                 node.data.lock().unwrap().whole = true;
             }
-            nodes.insert(key(&waiting.path), Arc::new(node));
+            nodes.insert(key(&waiting.path), node);
         }
         let files = Self {
             store,
@@ -282,6 +400,9 @@ impl Files {
                 stop: false,
             }),
             changed: Condvar::new(),
+            streams: Mutex::default(),
+            more: Condvar::new(),
+            ended: AtomicBool::new(false),
             structure: Mutex::new(()),
             report,
             settle: SETTLE,
@@ -501,7 +622,7 @@ impl Files {
         let node = state
             .nodes
             .entry(key(path))
-            .or_insert_with(|| Arc::new(Node::new(info.path.clone(), None, unique())))
+            .or_insert_with(|| Node::new(info.path.clone(), None, unique()))
             .clone();
         let mut meta = node.meta.lock().unwrap();
         if !meta.dirty && meta.opens == 0 {
@@ -539,6 +660,7 @@ impl Files {
 
     pub fn close(&self, handle: Handle) {
         let Some(node) = handle.node else { return };
+        self.streams().retain(|stream| stream.id != handle.id);
         let mut remove = None;
         {
             let _state = self.state();
@@ -613,70 +735,176 @@ impl Files {
             data.file = Some(file);
         }
         let file = data.file.as_ref().ok_or(Refusal::Failed)?;
-        if data.version != version || (!data.whole && data.have.is_empty()) {
+        if data.version != version || (!data.whole && data.blocks.is_empty()) {
             file.set_len(0)?;
             file.set_len(size)?;
             data.whole = false;
-            data.have = vec![false; size.div_ceil(BLOCK) as usize];
+            data.blocks = vec![Block::Missing; size.div_ceil(BLOCK) as usize];
             data.version = version;
         }
         Ok(file)
     }
 
-    /// Gets what is missing between two places of a file.
-    fn need(&self, node: &Node, data: &mut Data, from: u64, to: u64) -> Answer<()> {
-        self.prepare(node, data)?;
-        if data.whole {
-            return Ok(());
-        }
-        let (entry, size) = {
-            let meta = node.meta.lock().unwrap();
-            (meta.remote.clone(), meta.size)
-        };
-        let entry = entry.ok_or(Refusal::Failed)?;
-        let last = to.min(size).div_ceil(BLOCK);
-        let mut block = from / BLOCK;
-        while block < last {
-            if data.have[block as usize] {
-                block += 1;
+    /// Gets what is missing between two places of a file. Others can use the
+    /// file in the meantime, so everything about it can be different after.
+    fn need<'a>(
+        &self,
+        node: &'a Node,
+        mut data: MutexGuard<'a, Data>,
+        from: u64,
+        to: u64,
+    ) -> Answer<MutexGuard<'a, Data>> {
+        let mut tries = 0;
+        loop {
+            self.prepare(node, &mut data)?;
+            if data.whole {
+                return Ok(data);
+            }
+            let last = (to.div_ceil(BLOCK) as usize).min(data.blocks.len());
+            let missing = (from / BLOCK) as usize..last;
+            let Some(block) = missing
+                .clone()
+                .find(|block| data.blocks[*block] != Block::Here)
+            else {
+                return Ok(data);
+            };
+            if data.blocks[block] == Block::Coming {
+                let waited = node.arrived.wait_timeout(data, Duration::from_secs(10));
+                data = waited.unwrap_or_else(|error| error.into_inner()).0;
                 continue;
             }
-            // Somebody who reads on will want the next ones as well.
-            let onwards = block > 0 && data.have[block as usize - 1];
-            let limit = if onwards {
-                block + AHEAD
-            } else {
-                last.min(block + AHEAD)
-            };
-            let mut end = block + 1;
-            while end < limit.min(size.div_ceil(BLOCK)) && !data.have[end as usize] {
-                end += 1;
-            }
-            let (start, stop) = (block * BLOCK, (end * BLOCK).min(size));
-            let part = self.store.read(&entry, start, stop - start);
-            let part = match part {
-                Ok(part) if part.len() as u64 == stop - start => part,
-                result => {
-                    if let Err(error) = &result {
-                        crate::log::line(&format!("A file could not be read: {}", error.text));
-                    }
+            let part = Part::claim(node, &mut data, block, last.min(block + LARGEST))?;
+            drop(data);
+            let loaded = self.load(part);
+            if let Err(error) = loaded {
+                tries += 1;
+                // A line that broke off is no reason to disturb the program.
+                if error.kind != Kind::Other || tries == TRIES {
+                    crate::log::line(&format!("A file could not be read: {}", error.text));
                     // Not the file that was listed: look again next time.
                     let path = node.meta.lock().unwrap().path.clone();
                     self.doubt(parent(&path));
-                    return Err(result.err().map_or(Refusal::Failed, Refusal::from));
+                    return Err(error.into());
                 }
-            };
-            write_at(data.file.as_ref().ok_or(Refusal::Failed)?, &part, start)?;
-            data.have[block as usize..end as usize].fill(true);
-            block = end;
+                std::thread::sleep(Duration::from_millis(400 * u64::from(tries)));
+            }
+            data = node.data();
         }
-        data.whole = data.have.iter().all(|have| *have);
+    }
+
+    fn load(&self, part: Part) -> Result<()> {
+        let start = part.blocks.start as u64 * BLOCK;
+        let length = (part.blocks.end as u64 * BLOCK).min(part.size) - start;
+        let bytes = self.store.read(&part.entry, start, length)?;
+        if bytes.len() as u64 != length {
+            return Err(Error::other("The download was interrupted"));
+        }
+        let mut data = part.node.data();
+        // Written to in the meantime, or another version by now.
+        if data.whole || data.version != part.version {
+            return Ok(());
+        }
+        if let Some(file) = &data.file {
+            write_at(file, &bytes, start)?;
+            data.blocks[part.blocks.clone()].fill(Block::Here);
+            data.whole = data.blocks.iter().all(|block| *block == Block::Here);
+        }
         Ok(())
+    }
+
+    /// Notes where a program reads, so that `ahead` can be there first.
+    fn follow(&self, handle: &Handle, node: &Arc<Node>, start: u64, length: u64) {
+        let (at, window) = {
+            let mut reading = handle.reading.lock().unwrap();
+            let next = reading.next;
+            // Sound and picture can be a bit apart.
+            if start + 4 * BLOCK >= next && start <= next + 4 * BLOCK {
+                reading.run += length;
+                reading.next = next.max(start + length);
+            } else {
+                // Who jumps in a film goes on from there.
+                reading.run = if reading.run >= WATCHED {
+                    WATCHED
+                } else {
+                    length
+                };
+                reading.next = start + length;
+            }
+            let window = match reading.run {
+                run if run >= 4 * WATCHED => FAR,
+                run if run >= WATCHED => FAR / 4,
+                run if run >= WATCHED / 2 => 4,
+                _ => 0,
+            };
+            let place = ((reading.next / BLOCK) as usize, window);
+            if reading.told == place {
+                return;
+            }
+            reading.told = place;
+            place
+        };
+        let mut streams = self.streams();
+        let old = streams.iter().position(|stream| stream.id == handle.id);
+        let old = old.map(|index| streams.remove(index));
+        if window > 0 {
+            streams.push(Stream {
+                id: handle.id,
+                node: node.clone(),
+                at,
+                window,
+                failures: old.as_ref().map_or(0, |old| old.failures),
+                pause: old.and_then(|old| old.pause),
+            });
+            self.more.notify_all();
+        }
+    }
+
+    fn streams(&self) -> MutexGuard<'_, Vec<Stream>> {
+        self.streams
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Loads what is going to be read next, over several connections: many
+    /// servers give each of them only a part of the speed.
+    fn ahead(&self) {
+        let mut streams = self.streams();
+        loop {
+            if self.ended.load(Ordering::Relaxed) {
+                return;
+            }
+            // The one that read last goes first.
+            let part = streams
+                .iter()
+                .rev()
+                .filter(|stream| stream.pause.is_none_or(|end| end < Instant::now()))
+                .find_map(|stream| Some((stream.id, stream.next()?)));
+            let Some((id, part)) = part else {
+                let waited = self.more.wait_timeout(streams, Duration::from_secs(2));
+                streams = waited.unwrap_or_else(|error| error.into_inner()).0;
+                continue;
+            };
+            drop(streams);
+            let loaded = self.load(part);
+            streams = self.streams();
+            if let Some(stream) = streams.iter_mut().find(|stream| stream.id == id) {
+                match loaded {
+                    Ok(()) => stream.failures = 0,
+                    // A line that broke off once is no reason to stop. Whoever
+                    // needs the part tries again too, and hears about it.
+                    Err(error) => {
+                        stream.failures += 1;
+                        if error.kind != Kind::Other || stream.failures >= TRIES {
+                            stream.pause = Some(Instant::now() + Duration::from_secs(3));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     pub fn read(&self, handle: &Handle, start: u64, buffer: &mut [u8]) -> Answer<usize> {
         let node = handle.node.as_ref().ok_or(Refusal::Denied)?;
-        let mut data = node.data.lock().unwrap_or_else(|error| error.into_inner());
         let size = node.meta.lock().unwrap().size;
         if start >= size {
             return if buffer.is_empty() {
@@ -686,7 +914,8 @@ impl Files {
             };
         }
         let length = buffer.len().min((size - start) as usize);
-        self.need(node, &mut data, start, start + length as u64)?;
+        self.follow(handle, node, start, length as u64);
+        let data = self.need(node, node.data(), start, start + length as u64)?;
         let file = data.file.as_ref().ok_or(Refusal::Failed)?;
         let mut done = 0;
         while done < length {
@@ -697,7 +926,6 @@ impl Files {
         }
         Ok(done)
     }
-
     /// Ends an upload of the file and lets no new one begin.
     fn hold(&self, node: &Arc<Node>) -> Hold<'_> {
         let mut state = self.state();
@@ -716,13 +944,37 @@ impl Files {
     }
 
     /// Prepares a file to be written to, with what it has or without.
-    fn begin(&self, handle: &Handle, data: &mut Data, keep: bool) -> Answer<()> {
-        let node = handle.node.as_ref().ok_or(Refusal::Denied)?;
+    /// Others can use the file in the meantime, as with `need`.
+    fn begin<'a>(
+        &self,
+        handle: &Handle,
+        node: &'a Arc<Node>,
+        mut data: MutexGuard<'a, Data>,
+        keep: bool,
+    ) -> Answer<MutexGuard<'a, Data>> {
         let _hold = self.hold(node);
-        let dirty = node.meta.lock().unwrap().dirty;
+        let dirty = node.meta().dirty;
         if !dirty && keep {
+            drop(data);
             let size = node.meta.lock().unwrap().size;
-            self.need(node, data, 0, size)?;
+            // All of it, so let the others help.
+            self.streams().push(Stream {
+                id: handle.id,
+                node: node.clone(),
+                at: 0,
+                window: usize::MAX / 2,
+                failures: 0,
+                pause: None,
+            });
+            self.more.notify_all();
+            let all = self.need(node, node.data(), 0, size).map(drop);
+            self.streams().retain(|stream| stream.id != handle.id);
+            all?;
+            // Nothing is left to do, except if it changed right now.
+            data = self.need(node, node.data(), 0, size)?;
+        }
+        // Another handle can have been faster.
+        if !dirty && keep && !node.meta().dirty {
             // Parts of two versions must not end up in one file.
             let (path, remote) = {
                 let meta = node.meta.lock().unwrap();
@@ -738,16 +990,17 @@ impl Files {
                 return Err(Refusal::Failed);
             }
         }
-        self.prepare(node, data)?;
+        self.prepare(node, &mut data)?;
         data.whole = true;
         let mut meta = node.meta.lock().unwrap();
         meta.dirty = true;
         if !handle.wrote.swap(true, Ordering::Relaxed) {
             meta.writers += 1;
         }
+        drop(meta);
         // A half-written file must not be uploaded after a crash.
         self.strike_out(&node.id);
-        Ok(())
+        Ok(data)
     }
 
     /// `start` is `None` to write at the end. With `inside` the file does not
@@ -760,8 +1013,15 @@ impl Files {
         bytes: &[u8],
     ) -> Answer<usize> {
         let node = handle.node.as_ref().ok_or(Refusal::Denied)?;
-        let mut data = node.data.lock().unwrap_or_else(|error| error.into_inner());
-        let size = node.meta.lock().unwrap().size;
+        let mut data = node.data();
+        if !handle.wrote.load(Ordering::Relaxed) && !bytes.is_empty() {
+            let size = node.meta().size;
+            if inside && start.unwrap_or(size) >= size {
+                return Ok(0);
+            }
+            data = self.begin(handle, node, data, true)?;
+        }
+        let size = node.meta().size;
         let start = start.unwrap_or(size);
         let bytes = if inside {
             &bytes[..bytes.len().min(size.saturating_sub(start) as usize)]
@@ -770,9 +1030,6 @@ impl Files {
         };
         if bytes.is_empty() {
             return Ok(0);
-        }
-        if !handle.wrote.load(Ordering::Relaxed) {
-            self.begin(handle, &mut data, true)?;
         }
         write_at(data.file.as_ref().ok_or(Refusal::Failed)?, bytes, start)?;
         let mut meta = node.meta.lock().unwrap();
@@ -788,7 +1045,7 @@ impl Files {
             return Ok(());
         }
         if !handle.wrote.load(Ordering::Relaxed) {
-            self.begin(handle, &mut data, size > 0)?;
+            data = self.begin(handle, node, data, size > 0)?;
         }
         data.file.as_ref().ok_or(Refusal::Failed)?.set_len(size)?;
         let mut meta = node.meta.lock().unwrap();
@@ -837,7 +1094,7 @@ impl Files {
             }
             return Ok(Handle::new(path.to_owned(), None));
         }
-        let node = Arc::new(Node::new(path.to_owned(), None, unique()));
+        let node = Node::new(path.to_owned(), None, unique());
         {
             let mut data = node.data.lock().unwrap();
             data.whole = true;
@@ -1324,6 +1581,12 @@ impl Files {
 
     /// Ends the threads. What was not uploaded waits for the next time.
     pub fn stop(&self) {
+        {
+            // Under the lock, so that nobody starts to wait after it.
+            let _streams = self.streams();
+            self.ended.store(true, Ordering::Relaxed);
+            self.more.notify_all();
+        }
         let mut state = self.state();
         state.stop = true;
         for node in state.nodes.values() {
@@ -1354,6 +1617,10 @@ impl Files {
             let files = self.clone();
             all.push(std::thread::spawn(move || files.upload()));
         }
+        for _ in 0..LOADERS {
+            let files = self.clone();
+            all.push(std::thread::spawn(move || files.ahead()));
+        }
         let files = self.clone();
         all.push(std::thread::spawn(move || files.tend()));
         all
@@ -1381,9 +1648,18 @@ impl Meta {
 }
 
 impl Node {
-    fn new(path: String, remote: Option<Entry>, id: String) -> Self {
+    fn data(&self) -> MutexGuard<'_, Data> {
+        self.data.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn meta(&self) -> MutexGuard<'_, Meta> {
+        self.meta.lock().unwrap()
+    }
+
+    fn new(path: String, remote: Option<Entry>, id: String) -> Arc<Self> {
         let time = Instant::now();
-        Self {
+        Arc::new_cyclic(|own| Self {
+            own: own.clone(),
             id,
             meta: Mutex::new(Meta {
                 path,
@@ -1403,16 +1679,20 @@ impl Node {
                 used: time,
             }),
             data: Mutex::default(),
-        }
+            arrived: Condvar::new(),
+        })
     }
 }
 
 impl Handle {
     fn new(path: String, node: Option<Arc<Node>>) -> Self {
+        static LAST: AtomicU64 = AtomicU64::new(1);
         Self {
             path: Mutex::new(path),
             node,
             wrote: AtomicBool::new(false),
+            id: LAST.fetch_add(1, Ordering::Relaxed),
+            reading: Mutex::default(),
             list: Mutex::new(None),
         }
     }

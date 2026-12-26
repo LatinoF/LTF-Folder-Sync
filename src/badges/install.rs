@@ -50,6 +50,20 @@ pub fn is_on() -> bool {
         .all(|badge| machine.open_subkey(listed(badge)).is_ok())
 }
 
+/// Windows has the pictures of an earlier version. Only an administrator can
+/// change them.
+pub fn is_old() -> bool {
+    if crate::settings::is_separate() {
+        return std::env::var_os("LTF_BADGES").is_some_and(|value| value == "old");
+    }
+    is_on()
+        && folder().is_ok_and(|folder| {
+            Badge::ALL
+                .into_iter()
+                .any(|badge| !folder.join(badge.icon()).exists())
+        })
+}
+
 /// The process with the desktop and the taskbar.
 pub fn explorer() -> u32 {
     let mut id = 0;

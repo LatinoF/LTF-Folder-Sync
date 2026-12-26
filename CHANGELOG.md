@@ -1,3 +1,8 @@
+## v1.4.2 - 2026-12-26
+- **Type:** patch
+- **Description:** Videos on drives play without waiting, and the badges in Explorer are at the right.
+- **Notes:** Files are loaded ahead over several connections. To get the new badges, switch them off and on.
+
 ## v1.4.1 - 2026-12-26
 - **Type:** patch
 - **Description:** The switch for the sync status in Explorer is in Settings, Sync.

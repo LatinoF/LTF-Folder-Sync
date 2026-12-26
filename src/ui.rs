@@ -229,6 +229,7 @@ pub struct MainWindow {
     badges: bool,
     /// Explorer has to start again for it.
     badges_wait: bool,
+    badges_old: bool,
     /// Waits for an administrator, or for Explorer.
     badges_busy: bool,
 
@@ -861,6 +862,7 @@ impl MainWindow {
                 self.badges_busy = false;
                 match result {
                     Ok(()) => {
+                        self.badges_old = false;
                         self.badges_wait = on && badges::install::waits_for_explorer();
                         self.tell(&Command::Badges);
                     }
@@ -1115,6 +1117,7 @@ impl Component for MainWindow {
             start_with_windows: startup::is_enabled(),
             badges: badges::install::is_on(),
             badges_wait: badges::install::waits_for_explorer(),
+            badges_old: badges::install::is_old(),
             badges_busy: false,
             state,
             background: 0,

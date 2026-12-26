@@ -6,7 +6,8 @@ import math, pathlib
 
 from PIL import Image, ImageDraw
 
-# Explorer puts the whole picture over the icon: the badge is at the bottom left.
+# Explorer puts the whole picture over the icon: the badge is at the bottom
+# right, as Windows has the arrow of shortcuts and its own signs at the left.
 SIZES = {16: 10, 20: 12, 24: 14, 32: 17, 40: 21, 48: 24, 64: 30, 96: 40, 128: 50, 256: 88}
 SCALE = 16
 
@@ -56,6 +57,6 @@ for name, color, sign in (("off", "#6B7280", "pause"), ("in-sync", "#16A34A", "c
     frames = []
     for size, part in SIZES.items():
         frame = Image.new("RGBA", (size, size))
-        frame.paste(badge(part, color, sign), (0, size - part))
+        frame.paste(badge(part, color, sign), (size - part, size - part))
         frames.append(frame)
     frames[-1].save(folder / f"{name}.ico", sizes=[(size, size) for size in SIZES], append_images=frames[:-1])

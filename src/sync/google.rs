@@ -936,7 +936,7 @@ impl Store for Google {
             Ok(client
                 .get(&url)
                 .header("Range", http::range(start, length))
-                .timeout(time_for(length)))
+                .timeout(http::time_to_read(length)))
         })?;
         http::part_of(answer, start, length)
     }

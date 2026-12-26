@@ -46,12 +46,14 @@ pub enum Badge {
 impl Badge {
     pub const ALL: [Badge; 4] = [Badge::Off, Badge::InSync, Badge::Syncing, Badge::Problem];
 
+    /// What the file is called next to the library. Windows keeps pictures by
+    /// their names, so another picture needs another name.
     pub fn icon(self) -> &'static str {
         match self {
-            Badge::Off => "off.ico",
-            Badge::InSync => "in-sync.ico",
-            Badge::Syncing => "syncing.ico",
-            Badge::Problem => "problem.ico",
+            Badge::Off => "off-right.ico",
+            Badge::InSync => "in-sync-right.ico",
+            Badge::Syncing => "syncing-right.ico",
+            Badge::Problem => "problem-right.ico",
         }
     }
 }

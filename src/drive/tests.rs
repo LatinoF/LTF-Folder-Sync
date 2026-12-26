@@ -2,9 +2,10 @@
 
 use super::files::{Files, Handle, Refusal};
 use crate::sync::local::Local;
-use crate::sync::{Entry, Store};
+use crate::sync::{Control, Entry, Error, Listing, Mark, Result as Done, Rules, Store};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 type Drive = Arc<Files>;
@@ -333,4 +334,102 @@ fn entries_can_be_written_down() {
     };
     let text = serde_json::to_string(&entry).unwrap();
     assert_eq!(serde_json::from_str::<Entry>(&text).unwrap(), entry);
+}
+
+/// A place far away that gives each connection a part of the speed, and
+/// sometimes breaks off.
+struct Slow {
+    place: Local,
+    reads: std::sync::atomic::AtomicU32,
+}
+
+impl Store for Slow {
+    fn list(&self, rules: &Rules, control: &Arc<Control>) -> Done<Listing> {
+        self.place.list(rules, control)
+    }
+    fn folders(&self, path: &str) -> Done<Vec<String>> {
+        self.place.folders(path)
+    }
+    fn make_root(&self) -> Done<()> {
+        self.place.make_root()
+    }
+    fn make_folder(&self, path: &str) -> Done<()> {
+        self.place.make_folder(path)
+    }
+    fn get(&self, entry: &Entry, to: &Path, control: &Arc<Control>) -> Done<()> {
+        self.place.get(entry, to, control)
+    }
+    fn put(
+        &self,
+        path: &str,
+        from: &Path,
+        time: i64,
+        old: Option<&Entry>,
+        control: &Arc<Control>,
+    ) -> Done<Mark> {
+        self.place.put(path, from, time, old, control)
+    }
+    fn delete(&self, entry: &Entry) -> Done<()> {
+        self.place.delete(entry)
+    }
+    fn rename(&self, entry: &Entry, to: &str) -> Done<Mark> {
+        self.place.rename(entry, to)
+    }
+    fn inside(&self, path: &str) -> Done<Vec<Entry>> {
+        self.place.inside(path)
+    }
+    fn single(&self, path: &str) -> Done<Entry> {
+        self.place.single(path)
+    }
+    fn read(&self, entry: &Entry, start: u64, length: u64) -> Done<Vec<u8>> {
+        // 100 ms until it answers, then 3 MB per second.
+        std::thread::sleep(Duration::from_millis(100 + length / 3_000));
+        if self.reads.fetch_add(1, Ordering::Relaxed) % 7 == 3 {
+            return Err(Error::other("broken off"));
+        }
+        self.place.read(entry, start, length)
+    }
+    fn shift(&self, entry: &Entry, to: &str) -> Done<()> {
+        self.place.shift(entry, to)
+    }
+}
+
+/// A film that needs twice the speed of one connection.
+#[test]
+fn a_video_plays_without_waiting() {
+    const SPEED: u64 = 6_000_000;
+    const STEP: usize = 250_000;
+    let (folder, cache) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let film: Vec<u8> = (0..120_000_000u32).map(|at| (at / 9 % 241) as u8).collect();
+    std::fs::write(folder.path().join("film.mkv"), &film).unwrap();
+    let slow = Slow {
+        place: Local::new(folder.path(), false),
+        reads: Default::default(),
+    };
+    let files = drive(Box::new(slow), cache.path());
+    running(&files, || {
+        let handle = files.open_path("film.mkv").unwrap();
+        // Players look at the end first, where the index of many films is.
+        read(&files, &handle, film.len() as u64 - 50_000, 50_000);
+        // From the start, then after a jump.
+        for from in [0, 70_000_000] {
+            let mut late = Duration::ZERO;
+            let mut begin = None;
+            for step in 0..(36_000_000 / STEP) {
+                let at = from + step * STEP;
+                assert!(read(&files, &handle, at as u64, STEP) == film[at..at + STEP]);
+                // Players have some seconds ready before they show anything.
+                if at - from < 9_000_000 {
+                    continue;
+                }
+                let begin = *begin.get_or_insert_with(Instant::now);
+                let due =
+                    begin + Duration::from_secs_f64((at - from - 9_000_000) as f64 / SPEED as f64);
+                late = late.max(Instant::now().saturating_duration_since(due));
+                std::thread::sleep(due.saturating_duration_since(Instant::now()));
+            }
+            assert!(late < Duration::from_millis(1_000), "{late:?} late");
+        }
+        files.close(handle);
+    });
 }

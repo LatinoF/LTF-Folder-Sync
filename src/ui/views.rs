@@ -210,7 +210,18 @@ impl MainWindow {
                 Message::CheckUpdates,
             ),
         };
-        setting_with_note("Updates", &note, action)
+        // The license of WinFsp asks for its notice somewhere in the app.
+        let about = format!(
+            "LTF Folder Sync {current}\nDrives use WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos\nhttps://github.com/winfsp/winfsp"
+        );
+        let note = Border::new()
+            .horizontal_alignment(HorizontalAlignment::Left)
+            .content(dim(note))
+            .tooltip(about);
+        setting_row(
+            stack_spaced(2.0, vec![middle("Updates").into(), note]),
+            action,
+        )
     }
 
     fn customization_settings(&self, ctx: &Ctx) -> View {

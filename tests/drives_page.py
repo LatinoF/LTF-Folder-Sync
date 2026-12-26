@@ -59,6 +59,10 @@ with Desktop(data, LTF_START_PAGE="drives") as desktop:
     write("Folder", "")
     press("Save")
     wait("it is the whole account now", lambda: drives() == before | {letter: ("dav", "")})
+    enabled = lambda: {drive["letter"]: drive["enabled"] for drive in json.loads((data / "settings.json").read_text(encoding="utf-8"))["drives"]}
+    for on in (False, True):
+        find(f"{letter} on").GetCurrentPattern(uia.UIA_TogglePatternId).QueryInterface(uia.IUIAutomationTogglePattern).Toggle()
+        wait(f"the switch is saved as {on}", lambda: enabled()[letter] == on)
     press("Add drive")
     choose("Account", "WebDAV (alex)")
     press("Save")

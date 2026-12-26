@@ -34,15 +34,27 @@ pub struct Place {
 }
 
 /// An account, or a folder in it, that is shown as a drive.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CloudDrive {
+    pub enabled: bool,
     /// Id of the account.
     pub account: String,
     /// Folder in the account, empty for all of it.
     pub path: String,
     /// With a colon, as `O:`.
     pub letter: String,
+}
+
+impl Default for CloudDrive {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            account: String::new(),
+            path: String::new(),
+            letter: String::new(),
+        }
+    }
 }
 
 impl CloudDrive {

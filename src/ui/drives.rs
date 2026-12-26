@@ -46,6 +46,12 @@ impl MainWindow {
     }
 
     fn drive_status(&self, drive: &CloudDrive) -> Status {
+        if !drive.enabled {
+            return Status {
+                waiting: drive::left_behind(&drive.key()),
+                ..Status::default()
+            };
+        }
         let known = self.state.drives.get(&drive.key());
         known.cloned().unwrap_or_default()
     }
@@ -199,9 +205,10 @@ impl MainWindow {
             )));
         }
         let tiles = self.settings.drives.iter();
+        let width = self.content_width();
         parts.push(columns(
-            self.content_width(),
-            3,
+            width,
+            ((width / 320.0) as usize).clamp(1, 3),
             tiles.map(|drive| self.drive_tile(ctx, drive)).collect(),
         ));
         stack(parts)
@@ -239,28 +246,53 @@ impl MainWindow {
             .map_or(0.0, |space| {
                 100.0 - space.free as f64 * 100.0 / space.total as f64
             });
+        let on = Border::new()
+            .content(switch(
+                &format!("{} on", drive.letter),
+                drive.enabled,
+                ctx.callback({
+                    let letter = letter();
+                    move |on| Message::ToggleDrive(letter.clone(), on)
+                }),
+            ))
+            .tooltip(if drive.enabled {
+                "On: shown in Explorer"
+            } else {
+                "Off: not shown in Explorer"
+            });
+        let shade = if drive.enabled { 1.0 } else { 0.5 };
+        let shaded = |view: View| Border::new().opacity(shade).content(view);
         card(stack_spaced(
             12.0,
             vec![
                 Grid::new()
-                    .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
+                    .columns([
+                        GridLength::Auto,
+                        GridLength::Auto,
+                        GridLength::STAR,
+                        GridLength::Auto,
+                    ])
                     .column_spacing(12.0)
                     .children((
-                        cell(0, symbol),
+                        cell(0, on),
+                        cell(1, shaded(symbol)),
                         cell(
-                            1,
-                            stack_spaced(2.0, vec![strong(title), one_line(from.clone())]),
+                            2,
+                            shaded(stack_spaced(
+                                2.0,
+                                vec![strong(title), one_line(from.clone())],
+                            )),
                         )
                         .tooltip(from),
                         cell(
-                            2,
+                            3,
                             horizontal(
                                 6.0,
                                 vec![
                                     action(
                                         Icon::Folder,
                                         "Open",
-                                        status.phase == Phase::Ready,
+                                        drive.enabled && status.phase == Phase::Ready,
                                         Message::OpenDrive(letter()),
                                     ),
                                     action(
@@ -279,7 +311,14 @@ impl MainWindow {
                     .maximum(100.0)
                     .value(full)
                     .into(),
-                self.drive_state(status),
+                if drive.enabled {
+                    self.drive_state(status)
+                } else {
+                    one_line(match status.waiting {
+                        0 => "Off".to_owned(),
+                        count => format!("Off · {} to upload", plural(count, "file")),
+                    })
+                },
             ],
         ))
     }
@@ -402,14 +441,6 @@ impl MainWindow {
             ),
             part("Folder in the account", folder),
             split_row(horizontal(8.0, end), delete),
-            // The license of WinFsp asks for this notice.
-            Button::new()
-                .style(ButtonStyle::Subtle)
-                .on_click(ctx.message(Message::OpenWinFsp))
-                .content(one_line(
-                    "WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos",
-                ))
-                .tooltip("https://github.com/winfsp/winfsp"),
         ])
     }
 }

@@ -88,6 +88,17 @@ fn folder(key: &str) -> Option<PathBuf> {
     Some(base.join(key))
 }
 
+/// How many files of a drive that is off were not uploaded. Each has a note.
+pub fn left_behind(key: &str) -> usize {
+    let files = folder(key).and_then(|folder| std::fs::read_dir(folder).ok());
+    files.map_or(0, |files| {
+        files
+            .flatten()
+            .filter(|file| file.path().extension().is_some_and(|end| end == "json"))
+            .count()
+    })
+}
+
 /// Letters that can be used for a drive, as `O:`. `own` is one already.
 pub fn free_letters(own: &str) -> Vec<String> {
     let used = unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() };
@@ -101,7 +112,8 @@ pub fn free_letters(own: &str) -> Vec<String> {
 
 impl Drives {
     /// Takes over the drives as the user set them up.
-    pub fn configure(&mut self, wanted: &[CloudDrive]) {
+    pub fn configure(&mut self, all: &[CloudDrive]) {
+        let wanted: Vec<_> = all.iter().filter(|drive| drive.enabled).collect();
         self.ending.retain(|old| !old.thread.is_finished());
         let old: Vec<String> = self
             .running
@@ -114,7 +126,7 @@ impl Drives {
             .map(|(key, _)| key.clone())
             .collect();
         old.iter().for_each(|key| self.end(key));
-        for want in wanted {
+        for want in &wanted {
             let key = want.key();
             if !self.running.contains_key(&key) {
                 let before = self

@@ -1,3 +1,8 @@
+## v1.2.1 - 2026-12-26
+- **Type:** patch
+- **Description:** Each drive has a switch to turn it on and off, and the accounts are one line with labeled buttons beside the name.
+- **Notes:** The button to add a sync is gone from the accounts. The WinFsp notice is only in the tooltip of the version in Settings.
+
 ## v1.2.0 - 2026-12-26
 - **Type:** minor
 - **Description:** Drives have a page of their own, where a drive can also be a folder of an account, and one account can have several drives.

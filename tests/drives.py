@@ -99,6 +99,11 @@ with Desktop(data, LTF_HIDDEN_TEST="1", LTF_START_PAGE="drives") as desktop:
     time.sleep(0.5)
     press("Save")
     wait("another folder takes its place at once", lambda: inside.exists() and os.listdir(inside) == ["deep.txt"], 15)
+    toggle = lambda: find(f"{other} on").GetCurrentPattern(uia.UIA_TogglePatternId).QueryInterface(uia.IUIAutomationTogglePattern).Toggle()
+    toggle()
+    wait("switched off, it is gone", lambda: not inside.exists() and drive.exists())
+    toggle()
+    wait("switched on, it is back", lambda: inside.exists() and os.listdir(inside) == ["deep.txt"], 15)
     (drive / "New.txt").write_text("one")
     wait("a new file arrives", lambda: (there / "New.txt").exists() and (there / "New.txt").read_text() == "one")
     with open(drive / "New.txt", "a") as file:

@@ -1041,9 +1041,11 @@ impl MainWindow {
             )));
         }
         let tiles = self.state.accounts.iter();
+        let width = self.content_width();
         parts.push(columns(
-            self.content_width(),
-            4,
+            width,
+            // Room for a whole address beside the buttons.
+            ((width / 500.0) as usize).clamp(1, 3),
             tiles
                 .map(|account| self.account_tile(ctx, account))
                 .collect(),
@@ -1060,35 +1062,35 @@ impl MainWindow {
         } else {
             format!("{title}\n{}", account.server)
         };
-        let action = |icon: Icon, label: &str, message: Message| {
-            let name = format!("{label}, {title}");
-            square(ctx, icon, label, &name, true, message)
-        };
-        card(stack_spaced(
-            12.0,
-            vec![
-                Grid::new()
-                    .columns([GridLength::Auto, GridLength::STAR])
-                    .column_spacing(12.0)
-                    .children((
-                        cell(0, logo(account.kind, 20.0)),
-                        cell(1, strong(title.clone())),
-                    ))
-                    .tooltip(about),
-                horizontal(
-                    6.0,
-                    vec![
-                        action(Icon::Add, "Add sync", Message::SyncWithAccount(id())),
-                        action(
-                            Icon::Person,
-                            "Sign in again",
-                            Message::OpenSignIn(Some(id())),
+        card(
+            Grid::new()
+                .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
+                .column_spacing(12.0)
+                .children((
+                    cell(0, logo(account.kind, 20.0)),
+                    cell(1, strong(title)).tooltip(about),
+                    cell(
+                        2,
+                        horizontal(
+                            8.0,
+                            vec![
+                                button(
+                                    ctx,
+                                    Icon::Person,
+                                    "Sign in again",
+                                    Message::OpenSignIn(Some(id())),
+                                ),
+                                button(
+                                    ctx,
+                                    Icon::Delete,
+                                    "Remove",
+                                    Message::AskRemoveAccount(id()),
+                                ),
+                            ],
                         ),
-                        action(Icon::Delete, "Remove", Message::AskRemoveAccount(id())),
-                    ],
-                ),
-            ],
-        ))
+                    ),
+                )),
+        )
     }
 
     /// For what needs a look.

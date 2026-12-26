@@ -159,6 +159,7 @@ pub enum Message {
     RemoveAccountClosed(ContentDialogResult),
     /// Opens the editor for the drive with this letter, or for a new one.
     EditDrive(Option<String>),
+    ToggleDrive(String, bool),
     DriveAccount(String),
     DrivePath(String),
     DriveLetter(String),
@@ -170,7 +171,6 @@ pub enum Message {
     /// Shows it in Explorer.
     OpenDrive(String),
     AccountForDrive,
-    OpenWinFsp,
 
     ActivityTab(&'static str),
 
@@ -739,6 +739,14 @@ impl MainWindow {
                 }
             }
 
+            Message::ToggleDrive(letter, on) => {
+                if let Some(drive) = self.settings.drives.iter_mut().find(|drive| drive.letter == letter)
+                    && drive.enabled != on
+                {
+                    drive.enabled = on;
+                    self.save_settings();
+                }
+            }
             Message::EditDrive(letter) => {
                 self.drive_error.clear();
                 self.choice_round += 1;
@@ -795,9 +803,6 @@ impl MainWindow {
             Message::AccountForDrive => {
                 self.page = Page::Accounts;
                 self.handle(Message::AddAccount, context);
-            }
-            Message::OpenWinFsp => {
-                let _ = open::that("https://github.com/winfsp/winfsp");
             }
 
             Message::ActivityTab(tab) => self.activity_tab = tab,

@@ -113,7 +113,34 @@ impl MainWindow {
                 Message::SetAutoUpdate,
             ),
         ]);
-        columns(self.content_width(), 2, cards)
+        // A row of its own, so that none stays half empty.
+        stack(vec![
+            columns(self.content_width(), 2, cards),
+            self.badges_setting(ctx),
+        ])
+    }
+
+    fn badges_setting(&self, ctx: &Ctx) -> View {
+        let name = "Sync status in Explorer";
+        let wait = self.badges && self.badges_wait;
+        let note = if wait {
+            "Explorer has to restart, which closes its windows"
+        } else {
+            "Badges on synced folders and files"
+        };
+        let mut controls = Vec::new();
+        if wait {
+            controls.push(command(
+                ctx,
+                Icon::Refresh,
+                "Restart Explorer",
+                None,
+                !self.badges_busy,
+                Message::RestartExplorer,
+            ));
+        }
+        controls.push(switch(name, self.badges, ctx.callback(Message::SetBadges)));
+        setting_with_note(name, note, horizontal(12.0, controls))
     }
 
     fn sync_settings(&self, ctx: &Ctx) -> View {

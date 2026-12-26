@@ -16,7 +16,7 @@ mod tests;
 pub mod webdav;
 
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -215,6 +215,10 @@ impl Rules {
         }
     }
 
+    pub fn patterns(&self) -> &[String] {
+        &self.patterns
+    }
+
     /// The outer option tells whether, the inner one why.
     fn refuses(&self, path: &str) -> Option<Option<String>> {
         let last = name(path);
@@ -228,7 +232,12 @@ impl Rules {
         let (path, last) = (path.to_lowercase(), last.to_lowercase());
         self.patterns
             .iter()
-            .any(|pattern| matches(pattern, if pattern.contains('/') { &path } else { &last }))
+            .any(|pattern| {
+                crate::badges::status::matches(
+                    pattern,
+                    if pattern.contains('/') { &path } else { &last },
+                )
+            })
             .then_some(None)
     }
 }
@@ -253,30 +262,6 @@ fn windows_allows(name: &str) -> bool {
         || numbered("LPT"))
 }
 
-/// Compares with `*` and `?`.
-fn matches(pattern: &str, text: &str) -> bool {
-    let (pattern, text): (Vec<char>, Vec<char>) =
-        (pattern.chars().collect(), text.chars().collect());
-    let (mut p, mut t) = (0, 0);
-    let mut star: Option<(usize, usize)> = None;
-    while t < text.len() {
-        if p < pattern.len() && pattern[p] == '*' {
-            star = Some((p, t));
-            p += 1;
-        } else if p < pattern.len() && (pattern[p] == '?' || pattern[p] == text[t]) {
-            p += 1;
-            t += 1;
-        } else if let Some((at, from)) = star {
-            star = Some((at, from + 1));
-            p = at + 1;
-            t = from + 1;
-        } else {
-            return false;
-        }
-    }
-    pattern[p..].iter().all(|c| *c == '*')
-}
-
 /// Shared with the threads of a sync: how far it is, and whether to stop.
 #[derive(Debug, Default)]
 pub struct Control {
@@ -286,6 +271,8 @@ pub struct Control {
     pub bytes_done: AtomicU64,
     pub bytes: AtomicU64,
     pub current: Mutex<String>,
+    /// Keys of what is still to be done.
+    pub pending: Mutex<HashSet<String>>,
 }
 
 impl Control {

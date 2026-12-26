@@ -25,6 +25,7 @@
 - **Many places**: folders on this PC, network drives, shared folders on a NAS or another PC, Nextcloud, any WebDAV server, OneDrive (personal, work, or school), Google Drive (personal and Workspace, with shared drives), and MEGA.
 - **Easy accounts**: pick a service, sign in, and add a sync right away. It lists the shares of a server, and spots a Nextcloud server entered as WebDAV.
 - **Clouds as drives**: give OneDrive, Google Drive, MEGA, Nextcloud, or WebDAV a drive letter, with the real size of the account and all of its files. Open, add, change, rename, and delete them in Explorer and any program.
+- **Status in Explorer**: synced folders and everything in them can have a badge: a green check when in sync, blue arrows while syncing or waiting for it, a red mark when something needs you, and a gray pause when the sync is off.
 - **When you want**: on every change, every few minutes to once a day, or only by hand. Each sync can be turned off with its switch. It goes on in the tray, where the sync arrows turn while a sync runs.
 - **Your view**: show the syncs as a table, tiles, or rows, with the buttons at the top of the page.
 - **Nothing lost by mistake**: a change wins over a deletion, a file changed on both sides is kept twice, a folder that is not there is never taken as "everything was deleted", and unusually many deletions wait for you to agree. Files deleted or replaced on this PC or on a share are kept for 30 days.
@@ -64,6 +65,15 @@ Add a drive on the **Drives** page: choose the account, a folder in it or all of
 - Shared folders of others and notebooks in OneDrive are not shown.
 
 Drives use WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos, https://github.com/winfsp/winfsp.
+
+## Badges in Explorer
+
+Switch them on under **Settings > General > Sync status in Explorer**. Windows asks for an administrator once, and Explorer has to restart.
+
+- They are on folders of this PC, network drives, and shares, while the app runs. A file on this PC that was changed after the last sync loses its check at once; on a network drive or share, with the next sync.
+- Files that are left out, links, and extra files on the right side of a backup have none.
+- Windows shows only the first 15 kinds of badges of all programs together, and this app adds four. Others may disappear, such as those for symbolic links.
+- Switch them off before you delete the app, so that nothing stays in Windows.
 
 ## Limits
 

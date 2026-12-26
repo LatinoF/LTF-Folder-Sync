@@ -2,6 +2,7 @@
 mod accent;
 mod accounts;
 mod background;
+mod badges;
 mod color;
 mod drive;
 mod engine;
@@ -90,6 +91,9 @@ fn wait_for_previous() {
 }
 
 fn main() {
+    if let Some(code) = badges::install::carry_out() {
+        std::process::exit(code);
+    }
     wait_for_previous();
     report_panics();
     if !settings::is_preview() {

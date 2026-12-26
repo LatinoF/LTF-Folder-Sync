@@ -2,6 +2,7 @@
 //! to go on without the window. It has no user interface of its own; see
 //! `link`.
 
+use crate::badges::Badges;
 use crate::drive::Drives;
 use crate::engine::Engine;
 use crate::events::{self, AppEvent};
@@ -52,6 +53,7 @@ struct Background {
     update: Option<update::Release>,
     engine: Engine,
     drives: Drives,
+    badges: Badges,
     /// The state of the drives is shown soon.
     drives_changed: bool,
     /// The sign-in that waits for the browser.
@@ -104,6 +106,7 @@ pub fn run(by_windows: bool) {
         update: None,
         engine,
         drives: Drives::default(),
+        badges: Badges::default(),
         drives_changed: false,
         signing_in: None,
         frame: None,
@@ -140,6 +143,7 @@ pub fn run(by_windows: bool) {
     if let Some(mut background) = BACKGROUND.take() {
         background.engine.shut_down();
         background.drives.shut_down();
+        background.badges.end();
     }
 }
 
@@ -213,6 +217,7 @@ unsafe extern "system" fn procedure(
             {
                 background.engine.shut_down();
                 background.drives.shut_down();
+                background.badges.end();
             }
         }),
         WM_DESTROY => unsafe { PostQuitMessage(0) },
@@ -400,6 +405,7 @@ impl Background {
                     events::send(AppEvent::Folders(place, folders));
                 });
             }
+            Command::Badges => self.show_syncs(),
             Command::CheckUpdate => {
                 if !std::mem::replace(&mut self.state.update_busy, true) {
                     self.state.update_note = "Checking for updates…".into();
@@ -455,6 +461,7 @@ impl Background {
             unsafe { SetTimer(self.hwnd, PROGRESS_TIMER, pause, None) };
         }
         self.state.statuses.clone_from(&self.engine.statuses);
+        self.badges.show(|| self.engine.badges());
         self.state.paused = self.engine.paused;
         self.state.activity = self.engine.activity_round();
     }
@@ -557,6 +564,7 @@ impl Background {
         tray::remove(self.hwnd);
         self.engine.shut_down();
         self.drives.shut_down();
+        self.badges.end();
         unsafe { DestroyWindow(self.hwnd) };
     }
 

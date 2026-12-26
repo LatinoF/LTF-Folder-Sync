@@ -1,6 +1,7 @@
 //! The window: its state and what every action does. Pages are in `views`.
 
 use crate::accounts::{self, SignIn};
+use crate::badges;
 use crate::engine;
 use crate::settings::{CloudDrive, Place, SyncJob};
 use crate::{
@@ -181,6 +182,10 @@ pub enum Message {
     SetNotify(bool),
     SettingsTabSelected(&'static str),
     SetStartWithWindows(bool),
+    SetBadges(bool),
+    BadgesSet(bool, Result<(), String>),
+    RestartExplorer,
+    ExplorerRestarted(Result<(), String>),
     SetStartMinimized(bool),
     SetCloseToTray(bool),
     SetMinimizeToTray(bool),
@@ -220,6 +225,12 @@ pub struct MainWindow {
     expiring: String,
     status_round: u64,
     start_with_windows: bool,
+    /// Explorer shows how the synced folders are.
+    badges: bool,
+    /// Explorer has to start again for it.
+    badges_wait: bool,
+    /// Waits for an administrator, or for Explorer.
+    badges_busy: bool,
 
     /// What the background process said last.
     state: State,
@@ -836,6 +847,42 @@ impl MainWindow {
                     }
                 }
             }
+            Message::SetBadges(on) => {
+                if self.badges != on && !self.badges_busy {
+                    self.badges = on;
+                    self.badges_busy = true;
+                    let window = window_state::window() as isize;
+                    context.spawn_background(move |_| {
+                        Message::BadgesSet(on, badges::install::ask(on, window))
+                    });
+                }
+            }
+            Message::BadgesSet(on, result) => {
+                self.badges_busy = false;
+                match result {
+                    Ok(()) => {
+                        self.badges_wait = on && badges::install::waits_for_explorer();
+                        self.tell(&Command::Badges);
+                    }
+                    Err(error) => {
+                        self.badges = !on;
+                        self.status = error;
+                    }
+                }
+            }
+            Message::RestartExplorer => {
+                self.badges_busy = true;
+                context.spawn_background(|_| {
+                    Message::ExplorerRestarted(badges::restart_explorer())
+                });
+            }
+            Message::ExplorerRestarted(result) => {
+                self.badges_busy = false;
+                match result {
+                    Ok(()) => self.badges_wait = false,
+                    Err(error) => self.status = error,
+                }
+            }
             Message::SetStartMinimized(value) => {
                 self.change(|settings| &mut settings.start_minimized, value);
             }
@@ -1066,6 +1113,9 @@ impl Component for MainWindow {
             expiring: String::new(),
             status_round: 0,
             start_with_windows: startup::is_enabled(),
+            badges: badges::install::is_on(),
+            badges_wait: badges::install::waits_for_explorer(),
+            badges_busy: false,
             state,
             background: 0,
             background_known: false,

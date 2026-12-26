@@ -42,6 +42,8 @@ pub enum Command {
     FindShares(Box<SignIn>),
     /// Asks for the folders in a folder of an account.
     Browse(Place),
+    /// The badges were switched on or off.
+    Badges,
     CheckUpdate,
     InstallUpdate,
     Exit,

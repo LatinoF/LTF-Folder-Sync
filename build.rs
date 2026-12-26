@@ -26,8 +26,34 @@ fn google() {
     println!("cargo:rustc-env=GOOGLE_CLIENT_SECRET={secret}");
 }
 
+/// The library that Explorer loads for the badges. It has no dependencies, so
+/// the compiler alone makes it, and the app brings it along.
+fn badges() {
+    println!("cargo:rerun-if-changed=src/badges/dll.rs");
+    println!("cargo:rerun-if-changed=src/badges/status.rs");
+    println!("cargo:rerun-if-changed=assets/badges");
+    let variable = |name: &str| std::env::var(name).expect("cargo sets it");
+    let mut compiler = std::process::Command::new(variable("RUSTC"));
+    compiler
+        .args(["--edition", "2024", "--crate-type", "cdylib"])
+        .args(["--crate-name", "ltf_badges", "--cap-lints", "allow"])
+        .args(["-C", "opt-level=s", "-C", "strip=symbols", "-C", "lto=fat"])
+        // Explorer must not need anything else.
+        .args(["-C", "target-feature=+crt-static"])
+        .args(["--target", &variable("TARGET"), "-o"])
+        .arg(format!("{}/ltf-badges.dll", variable("OUT_DIR")))
+        .arg("src/badges/dll.rs");
+    // Lets tests use another name for the shared memory.
+    if std::env::var_os("CARGO_CFG_DEBUG_ASSERTIONS").is_some() {
+        compiler.args(["-C", "debug-assertions=on"]);
+    }
+    let done = compiler.status().expect("start the compiler");
+    assert!(done.success(), "the library for Explorer was not built");
+}
+
 fn main() {
     google();
+    badges();
     println!("cargo:rerun-if-changed=assets/app.ico");
     println!("cargo:rerun-if-changed=assets/tray");
     println!("cargo:rerun-if-changed=build.rs");

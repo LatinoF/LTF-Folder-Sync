@@ -1,3 +1,8 @@
+## v1.4.0 - 2026-12-26
+- **Type:** minor
+- **Description:** Explorer can show how the synced folders and their files are, with a badge for in sync, syncing, needs attention, and turned off.
+- **Notes:** It is switched on in Settings, General, which needs an administrator once and a restart of Explorer.
+
 ## v1.3.0 - 2026-12-26
 - **Type:** minor
 - **Description:** Google Drive, personal and Workspace, can be synced and shown as a drive, with its shared drives.

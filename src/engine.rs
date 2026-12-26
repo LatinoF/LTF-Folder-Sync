@@ -1,6 +1,7 @@
 //! Decides when each sync runs, runs it in threads of its own, and knows how
 //! it went.
 
+use crate::badges::{self, status::Badge};
 use crate::events::{self, AppEvent};
 use crate::settings::{self, SyncJob};
 use crate::sync::run::{Event, Job, Outcome, What, run};
@@ -84,6 +85,8 @@ pub struct Engine {
     approved: HashSet<String>,
     watchers: HashMap<String, watch::Watcher>,
     activity: Arc<Mutex<Activity>>,
+    /// What could not be synced, by the id of the sync.
+    failed: HashMap<String, Arc<Mutex<Vec<String>>>>,
 }
 
 /// What is kept between two starts.
@@ -399,9 +402,11 @@ impl Engine {
         let activity = self.activity.clone();
         let transfers = self.transfers;
         let shared = control.clone();
+        let failed: Arc<Mutex<Vec<String>>> = Arc::default();
+        self.failed.insert(id.to_owned(), failed.clone());
         let thread = std::thread::spawn(move || {
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                carry_out(&job, &shared, approved, transfers, &activity)
+                carry_out(&job, &shared, approved, transfers, &activity, &failed)
             }))
             .unwrap_or_else(|_| failure("An internal error stopped it, see crash.log"));
             events::send(AppEvent::Synced(job.id, outcome));
@@ -417,6 +422,57 @@ impl Engine {
         );
         self.running
             .insert(id.to_owned(), Running { control, thread });
+    }
+
+    /// What Explorer shows on the folders.
+    pub fn badges(&self) -> Vec<badges::Sync> {
+        let one = |job: &SyncJob| {
+            let folder = |place: &settings::Place| {
+                accounts::watchable(&place.account, &place.path)
+                    .filter(|folder| folder.is_absolute())
+            };
+            let phase = self
+                .statuses
+                .get(&job.id)
+                .map_or(Phase::New, |status| status.phase);
+            let badge = match phase {
+                Phase::Waiting | Phase::Running | Phase::Stopping => Badge::Syncing,
+                _ if self.paused || !job.enabled => Badge::Off,
+                Phase::Done => Badge::InSync,
+                Phase::New | Phase::Stopped => Badge::Syncing,
+                Phase::Partly | Phase::Failed | Phase::Asking => Badge::Problem,
+            };
+            let mut pending: Vec<String> = self
+                .running
+                .get(&job.id)
+                .map(|running| {
+                    let pending = running.control.pending.lock().unwrap();
+                    pending.iter().cloned().collect()
+                })
+                .unwrap_or_default();
+            // Many are new files, which show it by themselves.
+            if pending.len() > 2000 {
+                let folders: HashSet<&str> = pending
+                    .iter()
+                    .map(|path| crate::sync::parent(path))
+                    .collect();
+                pending = folders.into_iter().map(str::to_owned).collect();
+            }
+            let failed = self.failed.get(&job.id);
+            badges::Sync {
+                id: job.id.clone(),
+                state: state_file(&job.id).unwrap_or_default(),
+                places: places(job),
+                left: folder(&job.left),
+                right: folder(&job.right),
+                extras: job.mode == crate::sync::plan::Mode::Backup,
+                badge,
+                exclude: job.exclude.clone(),
+                failed: failed.map_or_else(Vec::new, |failed| failed.lock().unwrap().clone()),
+                pending,
+            }
+        };
+        self.jobs.iter().map(one).collect()
     }
 
     pub fn is_busy(&self) -> bool {
@@ -551,12 +607,21 @@ fn failure(text: &str) -> Outcome {
     }
 }
 
+/// What the memory of a sync is about.
+fn places(job: &SyncJob) -> String {
+    format!(
+        "{}|{}|{}|{}",
+        job.left.account, job.left.path, job.right.account, job.right.path
+    )
+}
+
 fn carry_out(
     job: &SyncJob,
     control: &Arc<Control>,
     approved: bool,
     transfers: usize,
     activity: &Mutex<Activity>,
+    failed: &Mutex<Vec<String>>,
 ) -> Outcome {
     let Some(state) = state_file(&job.id) else {
         return failure("Cannot locate the data folder");
@@ -573,11 +638,11 @@ fn carry_out(
             };
         }
     };
-    let places = format!(
-        "{}|{}|{}|{}",
-        job.left.account, job.left.path, job.right.account, job.right.path
-    );
+    let places = places(job);
     let report = |event: Event| {
+        if event.what == What::Failed {
+            failed.lock().unwrap().push(event.path.clone());
+        }
         activity.lock().unwrap().add(Line {
             time: now(),
             job: job.name.clone(),

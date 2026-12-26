@@ -188,7 +188,10 @@ impl Run<'_> {
             self.control.check()?;
             let path = sides.path_on(*side, &self.entry(side.other(), key)?.path);
             match self.store(*side).make_folder(&path) {
-                Ok(()) => self.remember(key, Pair::folder()),
+                Ok(()) => {
+                    self.finished(key);
+                    self.remember(key, Pair::folder());
+                }
                 Err(error) => self.note_failure(&path, *side, error)?,
             }
         }
@@ -213,6 +216,7 @@ impl Run<'_> {
             };
             let done = self.step(step, &sides);
             self.control.files_done.fetch_add(1, Ordering::Relaxed);
+            self.finished(step.key());
             done.or_else(|error| self.note_failure(path, side, error))
         })?;
         self.parallel(&plan.delete_files, |(side, key)| self.delete(*side, key))?;
@@ -231,6 +235,10 @@ impl Run<'_> {
                 .get(key)
                 .map_or(0, |entry: &Entry| entry.mark.size)
         };
+        let gone = plan.delete_files.iter().chain(&plan.delete_folders);
+        let keys = plan.steps.iter().map(Step::key);
+        let keys = keys.chain(plan.folders.iter().chain(gone).map(|(_, key)| key.as_str()));
+        *self.control.pending.lock().unwrap() = keys.map(str::to_owned).collect();
         let bytes = plan.steps.iter().map(|step| match step {
             // From one server to another it goes through this PC.
             Step::Copy { from, key } => size(*from, key) * self.passes(),
@@ -240,6 +248,10 @@ impl Run<'_> {
         self.control
             .files
             .store(plan.steps.len() as u64, Ordering::Relaxed);
+    }
+
+    fn finished(&self, key: &str) {
+        self.control.pending.lock().unwrap().remove(key);
     }
 
     fn passes(&self) -> u64 {
@@ -415,6 +427,7 @@ impl Run<'_> {
         let entry = self.entry(side, key)?;
         match self.store(side).delete(entry) {
             Ok(()) => {
+                self.finished(key);
                 self.forget(key);
                 if !entry.dir {
                     self.outcome.lock().unwrap().deleted += 1;
